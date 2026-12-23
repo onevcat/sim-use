@@ -94,6 +94,7 @@ public struct AccessibilityFetcher {
         seedCellHeight: Double = 80
     ) async throws -> FetchResult {
         let perf = PerfLog.start()
+        FBAXTranslationDispatcher.clientType = TwoTreeMerge.Mode.current == .xctest ? TwoTreeMerge.testClient : 0
 
         let simulatorSet = try await getSimulatorSet(
             deviceSetPath: nil,
@@ -239,6 +240,31 @@ public struct AccessibilityFetcher {
         // keeps the exact pre-fix closure.
         let recoveryProbe = calibration.wrappedProbe(probe)
 
+        // Elements that the app gives only to a test client, and that the hit-test found.
+        func confirmSecondTree(_ tree: AnyObject) async throws -> [TwoTreeMerge.Node] {
+            guard let display = rawDisplayFrame(in: rawRoots(of: info)) else { return [] }
+            // For tests: time to change the screen between the two reads.
+            if let pause = ProcessInfo.processInfo.environment["SIM_USE_SPIKE_PAUSE"].flatMap(Double.init) {
+                try await Task.sleep(nanoseconds: UInt64(pause * 1e9))
+            }
+            let outcome = try await TwoTreeMerge.asTestClient {
+                let extra = try await target.legacyAccessibilityElements(nestedFormat: true)
+                perf.stage("second tree")
+                return await TwoTreeMerge.confirm(
+                    base: rawRoots(of: tree), extra: rawRoots(of: extra), display: display, maxProbes: maxProbes, probe: recoveryProbe,
+                    nestedProbe: calibration.wrappedProbe { point in
+                        try await target.legacyAccessibilityElement(
+                            at: point, nestedFormat: true, displayId: routing.accessibilityDisplayID) as? [String: Any]
+                    })
+            }
+            perf.stage("confirm")
+            TwoTreeMerge.dump(outcome)
+            return outcome.added
+        }
+        var confirmed = TwoTreeMerge.Mode.current == .confirm ? try await confirmSecondTree(info) : []
+
+        ProbeOrder.shared.setKnown(confirmed.map(\.raw))
+
         let recovered = try await CollapsedChildrenRecovery.recover(
             in: info,
             probe: recoveryProbe,
@@ -251,7 +277,13 @@ public struct AccessibilityFetcher {
         )
         perf.stage("recover walk")
 
-        let data = try serializeAccessibilityInfo(recovered)
+        var tree = recovered
+        if TwoTreeMerge.Mode.current == .merge { confirmed = try await confirmSecondTree(tree) }
+        if !confirmed.isEmpty, let base = tree as? [[String: Any]] {
+            tree = TwoTreeMerge.append(confirmed, to: base) as NSArray
+        }
+
+        let data = try serializeAccessibilityInfo(tree)
         perf.stage("serialize")
         perf.finish()
         return FetchResult(data: data, calibration: calibration, advisory: remoteAdvisory, routing: routing, displayTag: displayTag)
@@ -653,6 +685,7 @@ public enum CollapsedChildrenRecovery {
             }
             prepopulateSeen(seen, from: node)
         }
+        for key in ProbeOrder.shared.knownKeys { seen.insert(key) }
         if ProbeOrder.shared.inTurns {
             guard let nodes = rootArray as? [[String: Any]] else { return info }
             return try await walkInTurns(nodes) { node in
@@ -976,6 +1009,18 @@ public enum CollapsedChildrenRecovery {
                 continue
             }
 
+            // The second tree already has the element at this point. What it does
+            // not occupy stays a candidate, as after a probe that finds it.
+            if let known = order.knownRects.first(where: { $0.contains(centre) && rectContained($0, in: region, slack: slack) }) {
+                order.savedProbes += 1
+                covered.append(known)
+                for remainder in subtract(known, from: cell)
+                where remainder.width * remainder.height > CGFloat(tuning.minRemainderArea) {
+                    queue.push(remainder, extra: item.extra)
+                }
+                continue
+            }
+
             if order.isLikelyEmpty(cell, extra: item.extra) { continue }
 
             await order.turn(session, extra: item.extra)
@@ -1241,7 +1286,7 @@ public enum CollapsedChildrenRecovery {
         return (x, y, width, height)
     }
 
-    private static func rect(of node: [String: Any]) -> CGRect? {
+    static func rect(of node: [String: Any]) -> CGRect? {
         guard let f = frameTuple(of: node) else { return nil }
         return CGRect(x: f.x, y: f.y, width: f.width, height: f.height)
     }
@@ -1356,6 +1401,18 @@ final class ProbeOrder {
     private let fair = ProcessInfo.processInfo.environment["EXP_FAIR"].flatMap { Int($0) }
     private var used: [Int: Int] = [:]
     let zonesEarly = ProcessInfo.processInfo.environment["EXP_ZONES"] == "early"
+    /// `EXP_KNOWN=1`: do not probe the elements that `SIM_USE_SPIKE=confirm` confirmed.
+    private(set) var knownRects: [CGRect] = []
+    private(set) var knownKeys: [String] = []
+    var savedProbes = 0
+
+    func setKnown(_ nodes: [[String: Any]]) {
+        let isOn = ProcessInfo.processInfo.environment["EXP_KNOWN"] == "1"
+        savedProbes = 0
+        knownRects = isOn ? nodes.compactMap { CollapsedChildrenRecovery.rect(of: $0) } : []
+        knownKeys = isOn ? nodes.compactMap { CollapsedChildrenRecovery.identityKey(for: $0) } : []
+    }
+
     let ownOnly = ProcessInfo.processInfo.environment["EXP_OWN"] == "1"
     private let near = ProcessInfo.processInfo.environment["EXP_NEAR"]
     private var discs: [(centre: CGPoint, radius: CGFloat)] = []

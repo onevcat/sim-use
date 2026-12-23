@@ -1,0 +1,19 @@
+diff --git a/FBSimulatorControl/Commands/FBAXTranslationDispatcher.swift b/FBSimulatorControl/Commands/FBAXTranslationDispatcher.swift
+--- a/FBSimulatorControl/Commands/FBAXTranslationDispatcher.swift
++++ b/FBSimulatorControl/Commands/FBAXTranslationDispatcher.swift
+@@ -30,4 +30,8 @@ private final class AXPResponseBox: @unchecked Sendable {
+ @objc(FBAXTranslationDispatcher)
+ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDelegateHelper {
+ 
++  /// Spike only: the client that each request claims to come from. 0 is no
++  /// client, 4 is xctest.
++  public nonisolated(unsafe) static var clientType: UInt64 = 0
++
+   private weak var translator: AXPTranslator?
+@@ -142,5 +146,6 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
+     let timeoutSeconds = request.requestTimeoutSeconds
+     let callbackQueue = self.callbackQueue
+     return { axRequest in
++      axRequest?.clientType = Self.clientType
+       logger?.log("Sending Accessibility Request \(String(describing: axRequest))")
+       let group = DispatchGroup()
