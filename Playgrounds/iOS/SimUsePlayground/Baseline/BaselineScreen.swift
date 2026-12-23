@@ -50,6 +50,8 @@ struct BaselineScreen: View {
         case "baseline-reorder": { ReorderSceneController() }
         case "baseline-capture": { CaptureSceneController(scene: "capture") }
         case "baseline-keypad": { KeypadSceneController() }
+        case "baseline-exp-cards": { OrderSceneController(cards: true) }
+        case "baseline-exp-month": { OrderSceneController(cards: false) }
         default:
             BaselineOverlay(rawValue: name.replacingOccurrences(of: "baseline-", with: "")).map { overlay in
                 { OverlaySceneController(overlay) }

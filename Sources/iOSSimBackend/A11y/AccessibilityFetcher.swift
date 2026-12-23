@@ -632,6 +632,7 @@ public enum CollapsedChildrenRecovery {
         guard let rootArray = info as? NSArray else { return info }
 
         let budget = ProbeBudget(maxProbes)
+        ProbeOrder.shared.reset()
         let tuning = Tuning(
             minCellSize: max(1, minCellSize),
             seedCellWidth: max(1, seedCellWidth),
@@ -652,6 +653,14 @@ public enum CollapsedChildrenRecovery {
             }
             prepopulateSeen(seen, from: node)
         }
+        if ProbeOrder.shared.inTurns {
+            guard let nodes = rootArray as? [[String: Any]] else { return info }
+            return try await walkInTurns(nodes) { node in
+                try await walk(
+                    node: node, probe: probe, logger: logger, budget: budget, tuning: tuning,
+                    seen: seen, scanBlindZones: scanBlindZones, perf: perf)
+            } as NSArray
+        }
         for element in rootArray {
             guard let node = element as? [String: Any] else { return info }
             try mutated.append(
@@ -668,6 +677,34 @@ public enum CollapsedChildrenRecovery {
             )
         }
         return mutated as NSArray
+    }
+
+    /// Walks siblings together. `ProbeOrder` then gives one probe at a time to
+    /// the region that waited longest.
+    private static func walkInTurns(
+        _ nodes: [[String: Any]], _ body: @escaping @MainActor ([String: Any]) async throws -> [String: Any]
+    ) async throws -> [[String: Any]] {
+        guard nodes.count > 1 else {
+            var result: [[String: Any]] = []
+            for node in nodes { result.append(try await body(node)) }
+            return result
+        }
+        let order = ProbeOrder.shared
+        // The last child gives its place to this walk, which waits until then.
+        var left = nodes.count
+        order.running += nodes.count - 1
+        let tasks = nodes.map { node in
+            Task { @MainActor in
+                defer {
+                    left -= 1
+                    if left > 0 { order.leave() }
+                }
+                return try await body(node)
+            }
+        }
+        var result: [[String: Any]] = []
+        for task in tasks { result.append(try await task.value) }
+        return result
     }
 
     /// Identity key for cross-parent dedup of synthesized hits. Returns `nil`
@@ -717,7 +754,7 @@ public enum CollapsedChildrenRecovery {
 
     private static func walk(
         node: [String: Any],
-        probe: PointProbe,
+        probe: @escaping PointProbe,
         logger: SimUseLogger,
         budget: ProbeBudget,
         tuning: Tuning,
@@ -730,19 +767,27 @@ public enum CollapsedChildrenRecovery {
         let existing = (node["children"] as? [[String: Any]]) ?? []
         var children: [[String: Any]] = []
         children.reserveCapacity(existing.count)
-        for child in existing {
-            try children.append(
-                await walk(
-                    node: child,
-                    probe: probe,
-                    logger: logger,
-                    budget: budget,
-                    tuning: tuning,
-                    seen: seen,
-                    scanBlindZones: scanBlindZones,
-                    perf: perf
+        if ProbeOrder.shared.inTurns {
+            children = try await walkInTurns(existing) { child in
+                try await walk(
+                    node: child, probe: probe, logger: logger, budget: budget, tuning: tuning,
+                    seen: seen, scanBlindZones: scanBlindZones, perf: perf)
+            }
+        } else {
+            for child in existing {
+                try children.append(
+                    await walk(
+                        node: child,
+                        probe: probe,
+                        logger: logger,
+                        budget: budget,
+                        tuning: tuning,
+                        seen: seen,
+                        scanBlindZones: scanBlindZones,
+                        perf: perf
+                    )
                 )
-            )
+            }
         }
 
         // Phase 1 — probe empty AXGroups.
@@ -892,6 +937,12 @@ public enum CollapsedChildrenRecovery {
         }
 
         let touchTargetSlop: CGFloat = 2
+        let order = ProbeOrder.shared
+        let session = order.open(phase: seedRegions == nil ? 1 : 2, frame: parentFrameStr)
+        func divideCell(_ cell: CGRect) {
+            guard order.divides, min(cell.width, cell.height) > CGFloat(tuning.minCellSize) else { return }
+            for quadrant in splitQuadrants(cell) { queue.push(quadrant) }
+        }
 
         drain: while let cell = queue.pop(), budget.remaining > 0 {
             let centre = CGPoint(x: cell.midX, y: cell.midY)
@@ -901,7 +952,12 @@ public enum CollapsedChildrenRecovery {
                 continue
             }
 
+            await order.turn(session)
+            guard budget.remaining > 0 else { break drain }
+            // Another region can have found an element here in the meantime, but
+            // `covered` is local to this region, so the check above still holds.
             budget.consume()
+            defer { order.trace(session, centre) }
 
             let hit: [String: Any]?
             do {
@@ -961,6 +1017,7 @@ public enum CollapsedChildrenRecovery {
             if let key = identityKey(for: hit) {
                 if seen.contains(key) {
                     perf?.recordOutcome("dedup-seen")
+                    divideCell(cell)
                     continue
                 }
                 seen.insert(key)
@@ -970,11 +1027,17 @@ public enum CollapsedChildrenRecovery {
             hits.append(marked)
             covered.append(hitRect)
             perf?.recordOutcome("new-hit")
+            order.found = (hit["AXLabel"] as? String) ?? ""
 
             let clipped = hitRect.intersection(region)
             if !clipped.isNull {
                 coveredArea += clipped.width * clipped.height
                 if coveredArea >= coverageTarget { break drain }
+            }
+
+            if order.divides, hitRect.intersection(cell).isEmpty {
+                divideCell(cell)
+                continue
             }
 
             // Opportunistic remainder subdivide: everything the hit did
@@ -1203,5 +1266,75 @@ private struct WorkQueue {
 
     public mutating func pop() -> CGRect? {
         items.popLast()?.rect
+    }
+}
+// MARK: - Experiment: order of the probes (not for a pull request)
+
+/// `EXP_ORDER=turns` gives each region one probe in turn. The default is the
+/// order of `main`: a region uses all its probes before the next one starts.
+/// `EXP_DIVIDE=1` divides a cell when its probe returns a known element.
+/// `EXP_TRACE=1` writes each probe to stderr.
+@MainActor
+final class ProbeOrder {
+    static let shared = ProbeOrder()
+    let inTurns = ProcessInfo.processInfo.environment["EXP_ORDER"] == "turns"
+    let divides = ProcessInfo.processInfo.environment["EXP_DIVIDE"] == "1"
+    private let traces = ProcessInfo.processInfo.environment["EXP_TRACE"] == "1"
+
+    /// Walks that can still ask for a probe without waiting for another walk.
+    var running = 1
+    var found: String?
+    private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var lastTurn: [Int: Int] = [:]
+    private var sessions = 0
+    private var turns = 0
+    private var probes = 0
+
+    func reset() {
+        running = 1
+        sessions = 0
+        turns = 0
+        probes = 0
+        lastTurn = [:]
+        found = nil
+    }
+
+    func open(phase: Int, frame: String) -> Int {
+        sessions += 1
+        lastTurn[sessions] = 0
+        if traces { emit("[REGION] \(sessions) phase\(phase) \(frame)") }
+        return sessions
+    }
+
+    func leave() {
+        running -= 1
+        grant()
+    }
+
+    func turn(_ session: Int) async {
+        guard inTurns else { return }
+        await withCheckedContinuation { continuation in
+            waiting[session] = continuation
+            grant()
+        }
+    }
+
+    /// Waits until each running walk asked, so the order does not depend on timing.
+    private func grant() {
+        guard !waiting.isEmpty, waiting.count == running else { return }
+        let next = waiting.keys.min { (lastTurn[$0]!, $0) < (lastTurn[$1]!, $1) }!
+        turns += 1
+        lastTurn[next] = turns
+        waiting.removeValue(forKey: next)!.resume()
+    }
+
+    func trace(_ session: Int, _ point: CGPoint) {
+        probes += 1
+        if traces { emit("[PROBE] \(probes) region=\(session) at=\(point.x),\(point.y) new=\(found ?? "-")") }
+        found = nil
+    }
+
+    private func emit(_ line: String) {
+        FileHandle.standardError.write(Data((line + "\n").utf8))
     }
 }
