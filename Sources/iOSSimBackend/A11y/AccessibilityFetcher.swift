@@ -958,9 +958,17 @@ public enum CollapsedChildrenRecovery {
             // Nil key → zero/missing-frame hit: bypass identity dedup so
             // UIKit placeholder artifacts don't get swallowed. Geometric
             // filters above still apply.
+            // A hit-test can answer with the nearest element (WebKit does), so
+            // a known element does not prove that the rest of the cell is empty.
+            func divideCell() {
+                guard min(cell.width, cell.height) > CGFloat(tuning.minCellSize) else { return }
+                for quadrant in splitQuadrants(cell) { queue.push(quadrant) }
+            }
+
             if let key = identityKey(for: hit) {
                 if seen.contains(key) {
                     perf?.recordOutcome("dedup-seen")
+                    divideCell()
                     continue
                 }
                 seen.insert(key)
@@ -975,6 +983,11 @@ public enum CollapsedChildrenRecovery {
             if !clipped.isNull {
                 coveredArea += clipped.width * clipped.height
                 if coveredArea >= coverageTarget { break drain }
+            }
+
+            if hitRect.intersection(cell).isEmpty {
+                divideCell()
+                continue
             }
 
             // Opportunistic remainder subdivide: everything the hit did
