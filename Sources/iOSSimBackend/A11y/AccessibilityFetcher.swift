@@ -684,25 +684,31 @@ public enum CollapsedChildrenRecovery {
     private static func walkInTurns(
         _ nodes: [[String: Any]], _ body: @escaping @MainActor ([String: Any]) async throws -> [String: Any]
     ) async throws -> [[String: Any]] {
-        guard nodes.count > 1 else {
-            var result: [[String: Any]] = []
-            for node in nodes { result.append(try await body(node)) }
+        try await runInTurns(nodes.map { node in { [try await body(node)] } }).flatMap { $0 }
+    }
+
+    private static func runInTurns(
+        _ bodies: [@MainActor () async throws -> [[String: Any]]]
+    ) async throws -> [[[String: Any]]] {
+        guard bodies.count > 1 else {
+            var result: [[[String: Any]]] = []
+            for body in bodies { result.append(try await body()) }
             return result
         }
         let order = ProbeOrder.shared
-        // The last child gives its place to this walk, which waits until then.
-        var left = nodes.count
-        order.running += nodes.count - 1
-        let tasks = nodes.map { node in
+        // The last body gives its place to this walk, which waits until then.
+        var left = bodies.count
+        order.running += bodies.count - 1
+        let tasks = bodies.map { body in
             Task { @MainActor in
                 defer {
                     left -= 1
                     if left > 0 { order.leave() }
                 }
-                return try await body(node)
+                return try await body()
             }
         }
-        var result: [[String: Any]] = []
+        var result: [[[String: Any]]] = []
         for task in tasks { result.append(try await task.value) }
         return result
     }
@@ -768,11 +774,22 @@ public enum CollapsedChildrenRecovery {
         var children: [[String: Any]] = []
         children.reserveCapacity(existing.count)
         if ProbeOrder.shared.inTurns {
-            children = try await walkInTurns(existing) { child in
-                try await walk(
+            var bodies: [@MainActor () async throws -> [[String: Any]]] = existing.map { child in
+                { [try await walk(
                     node: child, probe: probe, logger: logger, budget: budget, tuning: tuning,
-                    seen: seen, scanBlindZones: scanBlindZones, perf: perf)
+                    seen: seen, scanBlindZones: scanBlindZones, perf: perf)] }
             }
+            // A walk does not change the frame of its node, so the gaps between
+            // the children are known before the children are searched.
+            if ProbeOrder.shared.zonesEarly, scanBlindZones, !existing.isEmpty {
+                let parent = node
+                bodies.append {
+                    try await searchBlindZones(
+                        of: parent, children: existing, probe: probe, logger: logger, budget: budget,
+                        tuning: tuning, seen: seen, scanBlindZones: scanBlindZones, perf: perf)
+                }
+            }
+            children = try await runInTurns(bodies).flatMap { $0 }
         } else {
             for child in existing {
                 try children.append(
@@ -820,48 +837,49 @@ public enum CollapsedChildrenRecovery {
         }
 
         // Phase 2 — probe significant blind zones between siblings.
-        if scanBlindZones,
-           !children.isEmpty,
-           let region = rect(of: node),
-           region.width >= minContainerWidth,
-           region.height >= minContainerHeight {
-            let childFrames = children.compactMap { rect(of: $0) }
-            let blindZones = computeBlindZones(in: region, coveredBy: childFrames)
-                .filter { zone in
-                    min(zone.width, zone.height) >= CGFloat(minBlindZoneMinDim)
-                    && zone.width * zone.height >= CGFloat(minBlindZoneArea)
-                }
-            if !blindZones.isEmpty {
-                let discovered = try await runProbes(
-                    parent: node,
-                    seedRegions: blindZones,
-                    existingChildren: children,
-                    probe: probe,
-                    logger: logger,
-                    budget: budget,
-                    tuning: tuning,
-                    seen: seen,
-                    perf: perf
-                )
-                for probed in discovered {
-                    try children.append(
-                        await walk(
-                            node: probed,
-                            probe: probe,
-                            logger: logger,
-                            budget: budget,
-                            tuning: tuning,
-                            seen: seen,
-                            scanBlindZones: scanBlindZones,
-                            perf: perf
-                        )
-                    )
-                }
-            }
+        let searchedZones = ProbeOrder.shared.inTurns && ProbeOrder.shared.zonesEarly && !existing.isEmpty
+        if scanBlindZones, !searchedZones {
+            children += try await searchBlindZones(
+                of: node, children: children, probe: probe, logger: logger, budget: budget,
+                tuning: tuning, seen: seen, scanBlindZones: scanBlindZones, perf: perf)
         }
 
         node["children"] = children
         return node
+    }
+
+    private static func searchBlindZones(
+        of node: [String: Any],
+        children: [[String: Any]],
+        probe: @escaping PointProbe,
+        logger: SimUseLogger,
+        budget: ProbeBudget,
+        tuning: Tuning,
+        seen: SeenIdentitySet,
+        scanBlindZones: Bool,
+        perf: PerfLog?
+    ) async throws -> [[String: Any]] {
+        guard !children.isEmpty,
+              let region = rect(of: node),
+              region.width >= minContainerWidth,
+              region.height >= minContainerHeight else { return [] }
+        let blindZones = computeBlindZones(in: region, coveredBy: children.compactMap { rect(of: $0) })
+            .filter { zone in
+                min(zone.width, zone.height) >= CGFloat(minBlindZoneMinDim)
+                && zone.width * zone.height >= CGFloat(minBlindZoneArea)
+            }
+        guard !blindZones.isEmpty else { return [] }
+        let discovered = try await runProbes(
+            parent: node, seedRegions: blindZones, existingChildren: children, probe: probe,
+            logger: logger, budget: budget, tuning: tuning, seen: seen, perf: perf)
+        var result: [[String: Any]] = []
+        for probed in discovered {
+            try result.append(
+                await walk(
+                    node: probed, probe: probe, logger: logger, budget: budget, tuning: tuning,
+                    seen: seen, scanBlindZones: scanBlindZones, perf: perf))
+        }
+        return result
     }
 
     public static func shouldProbe(_ node: [String: Any]) -> Bool {
@@ -909,6 +927,7 @@ public enum CollapsedChildrenRecovery {
         // separate axis from identity and still guards phase 2 descendant
         // overlap.
         var hits: [[String: Any]] = []
+        var ownKeys: Set<String> = []
         var coveredArea: CGFloat = 0
         var nilRefineCount = 0
 
@@ -941,10 +960,15 @@ public enum CollapsedChildrenRecovery {
         let session = order.open(phase: seedRegions == nil ? 1 : 2, frame: parentFrameStr)
         func divideCell(_ cell: CGRect) {
             guard order.divides, min(cell.width, cell.height) > CGFloat(tuning.minCellSize) else { return }
-            for quadrant in splitQuadrants(cell) { queue.push(quadrant) }
+            for quadrant in splitQuadrants(cell) { queue.push(quadrant, extra: true) }
         }
 
-        drain: while let cell = queue.pop(), budget.remaining > 0 {
+        drain: while let item = queue.pop(extraLast: order.extraLast), budget.remaining > 0 {
+            let cell = item.rect
+            guard order.allows(session, extra: item.extra) else {
+                if item.extra || !order.extraLast { break drain }
+                continue
+            }
             let centre = CGPoint(x: cell.midX, y: cell.midY)
 
             if covered.contains(where: { $0.insetBy(dx: -touchTargetSlop, dy: -touchTargetSlop).contains(centre) }) {
@@ -952,12 +976,14 @@ public enum CollapsedChildrenRecovery {
                 continue
             }
 
-            await order.turn(session)
+            if order.isLikelyEmpty(cell, extra: item.extra) { continue }
+
+            await order.turn(session, extra: item.extra)
             guard budget.remaining > 0 else { break drain }
             // Another region can have found an element here in the meantime, but
             // `covered` is local to this region, so the check above still holds.
             budget.consume()
-            defer { order.trace(session, centre) }
+            defer { order.trace(session, centre, extra: item.extra) }
 
             let hit: [String: Any]?
             do {
@@ -979,35 +1005,44 @@ public enum CollapsedChildrenRecovery {
                 // UIKit chrome).
                 let cap = seedRegions == nil ? tuning.phase1NilRefineCap : tuning.phase2NilRefineCap
                 if nilRefineCount < cap, min(cell.width, cell.height) > CGFloat(tuning.minCellSize) {
-                    for quadrant in splitQuadrants(cell) { queue.push(quadrant) }
+                    for quadrant in splitQuadrants(cell) { queue.push(quadrant, extra: item.extra) }
                     nilRefineCount += 1
                     perf?.recordOutcome("nil-refined")
+                order.outcome = "nil-refined"
                 } else {
                     perf?.recordOutcome("nil-dropped")
+                order.outcome = "nil-dropped"
                 }
                 continue
             }
 
             let hitFrameStr = (hit["AXFrame"] as? String) ?? ""
+            order.hitFrame = hitFrameStr
             if hitFrameStr == parentFrameStr {
                 perf?.recordOutcome("filter-parent")
+                order.outcome = "filter-parent"
                 continue
             }
 
             guard let hitRect = rect(of: hit) else {
                 perf?.recordOutcome("filter-bad-frame")
+                order.outcome = "filter-bad-frame"
                 continue
             }
 
             if !rectContained(hitRect, in: region, slack: slack) {
                 perf?.recordOutcome("filter-outside")
+                order.outcome = "filter-outside"
                 continue
             }
+
+            order.recordEmptyDisc(centre, returned: hitRect)
 
             // Phase 2 dedup: a hit inside any existing direct-child frame is
             // already represented by a descendant of that child — reject it.
             if childFrames.contains(where: { rectContained(hitRect, in: $0, slack: slack) }) {
                 perf?.recordOutcome("dedup-descendant")
+                order.outcome = "dedup-descendant"
                 continue
             }
 
@@ -1017,10 +1052,12 @@ public enum CollapsedChildrenRecovery {
             if let key = identityKey(for: hit) {
                 if seen.contains(key) {
                     perf?.recordOutcome("dedup-seen")
-                    divideCell(cell)
+                order.outcome = "dedup-seen"
+                    if !order.ownOnly || ownKeys.contains(key) { divideCell(cell) }
                     continue
                 }
                 seen.insert(key)
+                ownKeys.insert(key)
             }
             var marked = hit
             marked["synthesized"] = true
@@ -1046,7 +1083,7 @@ public enum CollapsedChildrenRecovery {
             // reachable through the refinement chain.
             for remainder in subtract(hitRect, from: cell)
             where remainder.width * remainder.height > CGFloat(tuning.minRemainderArea) {
-                queue.push(remainder)
+                queue.push(remainder, extra: item.extra)
             }
         }
 
@@ -1253,19 +1290,24 @@ public final class SeenIdentitySet {
 // area threshold, typically well under 200, so a full priority queue is
 // overkill for MVP.
 private struct WorkQueue {
-    private var items: [(rect: CGRect, area: CGFloat)] = []
+    private var items: [(rect: CGRect, area: CGFloat, extra: Bool)] = []
 
-    public mutating func push(_ rect: CGRect) {
+    public mutating func push(_ rect: CGRect, extra: Bool = false) {
         let area = rect.width * rect.height
         if area <= 0 { return }
         // Insert before the first item with area >= new area, keeping older
         // same-area items closer to the end of the array → FIFO on ties.
         let idx = items.firstIndex(where: { $0.area >= area }) ?? items.endIndex
-        items.insert((rect, area), at: idx)
+        items.insert((rect, area, extra), at: idx)
     }
 
-    public mutating func pop() -> CGRect? {
-        items.popLast()?.rect
+    /// `extraLast` returns the cells of `main` before the cells that only `EXP_DIVIDE` adds.
+    public mutating func pop(extraLast: Bool) -> (rect: CGRect, extra: Bool)? {
+        if extraLast, let index = items.lastIndex(where: { !$0.extra }) {
+            let item = items.remove(at: index)
+            return (item.rect, item.extra)
+        }
+        return items.popLast().map { ($0.rect, $0.extra) }
     }
 }
 // MARK: - Experiment: order of the probes (not for a pull request)
@@ -1273,6 +1315,17 @@ private struct WorkQueue {
 /// `EXP_ORDER=turns` gives each region one probe in turn. The default is the
 /// order of `main`: a region uses all its probes before the next one starts.
 /// `EXP_DIVIDE=1` divides a cell when its probe returns a known element.
+/// `EXP_DRY=k`: a region stops after k probes in succession without a new element.
+/// `EXP_CREDIT=s:c:b`: the cells that `EXP_DIVIDE` adds come last in all regions. A
+/// region can use s of them, and c more for each new element that one of them finds,
+/// and b more for each new element that the cells of `main` find.
+/// `EXP_BASE_DRY=k`: the cells of `main` stop after k in succession without a new element.
+/// `EXP_NEAR=extra|all`: a probe on empty space usually returns the nearest element,
+/// so there is probably nothing nearer. Skip a cell that lies in such an empty disc.
+/// `EXP_OWN=1`: divide a cell only when the returned element was found in the same region.
+/// `EXP_ZONES=early`: with turns, the gaps of a parent take turns with its children.
+/// `EXP_FAIR=k`: with turns, a turn costs 1 more for each k probes in succession
+/// without a new element, so a region that finds nothing gets fewer turns.
 /// `EXP_TRACE=1` writes each probe to stderr.
 @MainActor
 final class ProbeOrder {
@@ -1282,6 +1335,54 @@ final class ProbeOrder {
     private let traces = ProcessInfo.processInfo.environment["EXP_TRACE"] == "1"
 
     /// Walks that can still ask for a probe without waiting for another walk.
+    private let dry: Int?
+    private let baseDry: Int?
+    private let credit: (start: Int, perElement: Int, perBaseElement: Int)?
+    var extraLast: Bool { credit != nil }
+    private var misses: [Int: Int] = [:]
+    private var credits: [Int: Int] = [:]
+    private var asksForExtra: [Int: Bool] = [:]
+    var outcome = "new"
+    var hitFrame = "-"
+
+    init() {
+        let environment = ProcessInfo.processInfo.environment
+        dry = environment["EXP_DRY"].flatMap { Int($0) }
+        baseDry = environment["EXP_BASE_DRY"].flatMap { Int($0) }
+        let parts = (environment["EXP_CREDIT"] ?? "").split(separator: ":").compactMap { Int($0) }
+        credit = parts.count == 3 ? (parts[0], parts[1], parts[2]) : nil
+    }
+
+    private let fair = ProcessInfo.processInfo.environment["EXP_FAIR"].flatMap { Int($0) }
+    private var used: [Int: Int] = [:]
+    let zonesEarly = ProcessInfo.processInfo.environment["EXP_ZONES"] == "early"
+    let ownOnly = ProcessInfo.processInfo.environment["EXP_OWN"] == "1"
+    private let near = ProcessInfo.processInfo.environment["EXP_NEAR"]
+    private var discs: [(centre: CGPoint, radius: CGFloat)] = []
+
+    func recordEmptyDisc(_ point: CGPoint, returned rect: CGRect) {
+        let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+        let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+        let distance = hypot(dx, dy)
+        if distance > 0 { discs.append((point, distance)) }
+    }
+
+    func isLikelyEmpty(_ cell: CGRect, extra: Bool) -> Bool {
+        guard near == "all" || (near == "extra" && extra) else { return false }
+        return discs.contains { disc in
+            let dx = max(abs(cell.minX - disc.centre.x), abs(cell.maxX - disc.centre.x))
+            let dy = max(abs(cell.minY - disc.centre.y), abs(cell.maxY - disc.centre.y))
+            return hypot(dx, dy) <= disc.radius
+        }
+    }
+
+    func allows(_ session: Int, extra: Bool) -> Bool {
+        if let dry, misses[session, default: 0] >= dry { return false }
+        if extra { return credit == nil || credits[session, default: 0] > 0 }
+        if let baseDry, misses[session, default: 0] >= baseDry { return false }
+        return true
+    }
+
     var running = 1
     var found: String?
     private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
@@ -1296,12 +1397,17 @@ final class ProbeOrder {
         turns = 0
         probes = 0
         lastTurn = [:]
+        misses = [:]
+        discs = []
+        used = [:]
+        credits = [:]
         found = nil
     }
 
     func open(phase: Int, frame: String) -> Int {
         sessions += 1
         lastTurn[sessions] = 0
+        credits[sessions] = credit?.start ?? 0
         if traces { emit("[REGION] \(sessions) phase\(phase) \(frame)") }
         return sessions
     }
@@ -1311,8 +1417,9 @@ final class ProbeOrder {
         grant()
     }
 
-    func turn(_ session: Int) async {
+    func turn(_ session: Int, extra: Bool) async {
         guard inTurns else { return }
+        asksForExtra[session] = extra && extraLast
         await withCheckedContinuation { continuation in
             waiting[session] = continuation
             grant()
@@ -1322,16 +1429,29 @@ final class ProbeOrder {
     /// Waits until each running walk asked, so the order does not depend on timing.
     private func grant() {
         guard !waiting.isEmpty, waiting.count == running else { return }
-        let next = waiting.keys.min { (lastTurn[$0]!, $0) < (lastTurn[$1]!, $1) }!
+        func rank(_ session: Int) -> (Int, Int, Int, Int) {
+            (asksForExtra[session] == true ? 1 : 0, fair == nil ? 0 : used[session, default: 0], lastTurn[session]!, session)
+        }
+        let next = waiting.keys.min { rank($0) < rank($1) }!
         turns += 1
         lastTurn[next] = turns
+        if let fair { used[next, default: 0] += 1 + misses[next, default: 0] / fair }
         waiting.removeValue(forKey: next)!.resume()
     }
 
-    func trace(_ session: Int, _ point: CGPoint) {
+    func trace(_ session: Int, _ point: CGPoint, extra: Bool) {
         probes += 1
-        if traces { emit("[PROBE] \(probes) region=\(session) at=\(point.x),\(point.y) new=\(found ?? "-")") }
+        misses[session] = found == nil ? misses[session, default: 0] + 1 : 0
+        if let credit {
+            let earned = found == nil ? 0 : extra ? credit.perElement : credit.perBaseElement
+            credits[session, default: 0] += earned - (extra ? 1 : 0)
+        }
+        if traces {
+            emit("[PROBE] \(probes) region=\(session) at=\(point.x),\(point.y) \(extra ? "extra" : "base") \(found == nil ? outcome : "new") frame=\(hitFrame.replacingOccurrences(of: " ", with: "")) new=\(found ?? "-")")
+        }
         found = nil
+        outcome = "new"
+        hitFrame = "-"
     }
 
     private func emit(_ line: String) {

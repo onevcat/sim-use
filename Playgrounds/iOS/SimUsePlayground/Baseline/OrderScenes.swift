@@ -9,11 +9,13 @@ import UIKit
 
 final class OrderSceneController: BaselineSceneController {
     private let cards: Bool
-    private let content = UIView()
+    private let loose: Bool
+    private let content = PartlyExposedView()
 
-    init(cards: Bool) {
+    init(cards: Bool, loose: Bool = false) {
         self.cards = cards
-        super.init(scene: cards ? "exp-cards" : "exp-month")
+        self.loose = loose
+        super.init(scene: loose ? "exp-loose" : cards ? "exp-cards" : "exp-month")
     }
 
     override func buildScene() {
@@ -25,7 +27,7 @@ final class OrderSceneController: BaselineSceneController {
             content.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             content.widthAnchor.constraint(equalToConstant: 340),
         ])
-        if cards { buildCards() } else { buildMonth() }
+        if loose { buildLoose() } else if cards { buildCards() } else { buildMonth() }
     }
 
     /// Eight small containers of the same size, and a bar.
@@ -40,6 +42,22 @@ final class OrderSceneController: BaselineSceneController {
             }
         }
         bar(y: 540)
+    }
+
+    /// Six containers, and buttons between them that only a point query returns.
+    private func buildLoose() {
+        for card in 0..<6 {
+            let y = card < 4 ? 8 + card / 2 * 130 : 420
+            let box = group("Card \(card)", CGRect(x: card % 2 * 174, y: y, width: 166, height: 118))
+            for index in 0..<3 {
+                button("card-\(card)-\(index)", "Action \(card) \(index)",
+                       CGRect(x: 12 + index * 50, y: 46, width: 28, height: 28), in: box)
+            }
+        }
+        for index in 0..<4 {
+            button("loose-\(index)", "Loose \(index)", CGRect(x: 55 + index * 75, y: 322, width: 50, height: 40), in: content)
+        }
+        content.exposed = content.subviews.filter { !($0 is UIButton) }
     }
 
     /// A month, a list with small buttons at the end of its rows, and a bar.
@@ -80,5 +98,16 @@ final class OrderSceneController: BaselineSceneController {
         button.accessibilityIdentifier = id
         parent.addSubview(button)
         register(button, id: id, name: name, role: "button", tags: ["collapsed"])
+    }
+}
+
+/// Lists only some of its elements, but answers a point query with all of them.
+private final class PartlyExposedView: BaselineHitTestView {
+    var exposed: [Any]?
+    override var accessibilityElements: [Any]? { get { exposed } set {} }
+    override func accessibilityHitTest(_ point: CGPoint, event: UIEvent?) -> Any? {
+        guard let hit = subviews.last(where: { $0.frame.contains(point) }) else { return self }
+        guard let box = hit as? BaselineHitTestView else { return hit }
+        return box.accessibilityHitTest(convert(point, to: box), event: event)
     }
 }

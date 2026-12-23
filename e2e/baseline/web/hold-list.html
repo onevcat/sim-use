@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0
+     Small icons with much space around them. A tool that looks for elements by
+     testing points finds some of them only by luck; see README.md. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holdout list</title>
+<style>
+  body { margin: 0; background: #fff; }
+  /* The runner finds this square in a screenshot, to know where the page is. */
+  #marker { position: absolute; left: 0; top: 0; width: 24px; height: 24px; background: #f0f; }
+  main { position: relative; width: 340px; height: 434px; margin: 32px auto 0; }
+  button { position: absolute; border: 0; padding: 0; background: #0645ad; }
+</style>
+<div id="marker" aria-hidden="true"></div>
+<main></main>
+<script src="scene.js"></script>
+<script>
+  const main = document.querySelector("main");
+  function add(id, name, x, y, w, h, text, tag = "button") {
+    const e = document.createElement(tag);
+    e.dataset.id = id; e.dataset.role = tag === "a" ? "link" : "button";
+    if (tag === "a") e.href = "#";
+    if (text) e.textContent = text; else e.setAttribute("aria-label", name);
+    e.style.cssText = `position: absolute; left: ${x}px; top: ${y}px; width: ${w}px; height: ${h}px; font: 12px sans-serif; color: #fff; background: #0645ad`;
+    main.append(e);
+  }
+  for (let r = 0; r < 9; r++) {
+    add(`row-${r}`, "", 6, r * 47 + 4, 210, 30, `Document ${r}`, "a");
+    add(`star-${r}`, `Star ${r}`, 250, r * 47 + 12, 14, 14);
+    add(`menu-${r}`, `Menu ${r}`, 303, r * 47 + 10, 18, 18);
+  }
+  function publish() {
+    const box = main.getBoundingClientRect();
+    send("truth", { ratio: devicePixelRatio, marker: 24, area: [box.x, box.y, box.width, box.height], elements: collect(document) });
+  }
+  addEventListener("resize", publish);
+  listen(document);
+  publish();
+</script>
+</html>
