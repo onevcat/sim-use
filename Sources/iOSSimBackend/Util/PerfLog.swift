@@ -23,6 +23,8 @@ public final class PerfLog {
     private var probeDurations: [Double] = []
     private var probeStageCounts: [String: Int] = [:]
     private var probeStageDurations: [String: Double] = [:]
+    private var stageDurations: [String: Double] = [:]
+    var probePhase = "objectAtPoint"
 
     private init() {
         let now = DispatchTime.now()
@@ -43,6 +45,7 @@ public final class PerfLog {
         let sinceStart = ms(from: startAbs, to: now)
         let sinceLast = ms(from: lastAbs, to: now)
         lastAbs = now
+        stageDurations[name, default: 0] += sinceLast
         let paddedName = name.padding(toLength: 30, withPad: " ", startingAt: 0)
         emit("[PERF] \(paddedName) +\(fmt(sinceLast)) ms  (total \(fmt(sinceStart)) ms)")
     }
@@ -66,6 +69,13 @@ public final class PerfLog {
         let sinceStart = ms(from: startAbs, to: now)
         let paddedLabel = label.padding(toLength: 30, withPad: " ", startingAt: 0)
         emit("[PERF] \(paddedLabel) +\(fmt(ms(from: lastAbs, to: now))) ms  (wall \(fmt(sinceStart)) ms)")
+        if stageDurations["tree fetch XPC"] != nil {
+            let parts = [("first_tree", "tree fetch XPC"), ("second_tree", "second tree"), ("checks", "confirm"), ("probes", "recover walk")]
+                .map { ($0, stageDurations[$1] ?? 0) }
+            let other = sinceStart - parts.reduce(0) { $0 + $1.1 }
+            emit("[READ] " + (parts + [("other", other), ("total", sinceStart)]).map { "\($0)=\(fmt($1))" }.joined(separator: " ")
+                + " check_count=\(probeStageCounts["check"] ?? 0) probe_count=\(probeStageCounts["objectAtPoint"] ?? 0)")
+        }
         if !probeDurations.isEmpty {
             let sorted = probeDurations.sorted()
             let p50 = sorted[sorted.count / 2]

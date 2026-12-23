@@ -122,7 +122,7 @@ public struct AccessibilityFetcher {
                 // XPC cost significantly on WebView-heavy pages.
                 let raw: AnyObject = try await target.legacyAccessibilityElement(at: point, nestedFormat: false, displayId: displayId)
                 let durationMs = Double(DispatchTime.now().uptimeNanoseconds &- start.uptimeNanoseconds) / 1_000_000
-                perf.recordProbe(durationMs: durationMs, phase: "objectAtPoint")
+                perf.recordProbe(durationMs: durationMs, phase: perf.probePhase)
                 return raw as? [String: Any]
             }
         }
@@ -228,9 +228,22 @@ public struct AccessibilityFetcher {
                 displayId: routing.accessibilityDisplayID
             )
             perf.stage("point XPC (routed)")
-            let data = try serializeAccessibilityInfo(hit)
+            var result = hit
+            var placeAdvisory: CommandAdvisory?
+            if let node = hit as? [String: Any] {
+                let corrected = await RemoteFrameCorrector.correct(
+                    node,
+                    at: point.cgPoint,
+                    tree: info,
+                    display: rawDisplayFrame(in: rawRoots(of: info)),
+                    probe: calibration.wrappedProbe(probe)
+                )
+                result = corrected.hit as NSDictionary
+                placeAdvisory = corrected.advisory
+            }
+            let data = try serializeAccessibilityInfo(result)
             perf.finish()
-            return FetchResult(data: data, calibration: calibration, routing: routing, displayTag: displayTag)
+            return FetchResult(data: data, calibration: calibration, advisory: placeAdvisory, routing: routing, displayTag: displayTag)
         }
 
         // AX frames are UI-space while the hit-test consumes points on
@@ -250,10 +263,15 @@ public struct AccessibilityFetcher {
             let outcome = try await TwoTreeMerge.asTestClient {
                 let extra = try await target.legacyAccessibilityElements(nestedFormat: true)
                 perf.stage("second tree")
+                TwoTreeMerge.dumpTrees(first: tree, second: extra, display: display)
+                perf.probePhase = "check"
+                defer { perf.probePhase = "objectAtPoint" }
                 return await TwoTreeMerge.confirm(
                     base: rawRoots(of: tree), extra: rawRoots(of: extra), display: display, maxProbes: maxProbes, probe: recoveryProbe,
                     nestedProbe: calibration.wrappedProbe { point in
-                        try await target.legacyAccessibilityElement(
+                        let start = DispatchTime.now()
+                        defer { perf.recordProbe(durationMs: Double(DispatchTime.now().uptimeNanoseconds &- start.uptimeNanoseconds) / 1_000_000, phase: "check") }
+                        return try await target.legacyAccessibilityElement(
                             at: point, nestedFormat: true, displayId: routing.accessibilityDisplayID) as? [String: Any]
                     })
             }
@@ -265,19 +283,25 @@ public struct AccessibilityFetcher {
 
         ProbeOrder.shared.setKnown(confirmed.map(\.raw))
 
-        let recovered = try await CollapsedChildrenRecovery.recover(
+        let recovered = try await RemoteFrameCorrector.recover(
             in: info,
-            probe: recoveryProbe,
-            logger: logger,
-            maxProbes: maxProbes,
-            minCellSize: minCellSize,
-            seedCellWidth: seedCellWidth,
-            seedCellHeight: seedCellHeight,
-            perf: perf
-        )
+            display: rawDisplayFrame(in: rawRoots(of: info)),
+            probe: recoveryProbe
+        ) { info, probe in
+            try await CollapsedChildrenRecovery.recover(
+                in: info,
+                probe: probe,
+                logger: logger,
+                maxProbes: maxProbes,
+                minCellSize: minCellSize,
+                seedCellWidth: seedCellWidth,
+                seedCellHeight: seedCellHeight,
+                perf: perf
+            )
+        }
         perf.stage("recover walk")
 
-        var tree = recovered
+        var tree = recovered.tree
         if TwoTreeMerge.Mode.current == .merge { confirmed = try await confirmSecondTree(tree) }
         if !confirmed.isEmpty, let base = tree as? [[String: Any]] {
             tree = TwoTreeMerge.append(confirmed, to: base) as NSArray
@@ -286,7 +310,7 @@ public struct AccessibilityFetcher {
         let data = try serializeAccessibilityInfo(tree)
         perf.stage("serialize")
         perf.finish()
-        return FetchResult(data: data, calibration: calibration, advisory: remoteAdvisory, routing: routing, displayTag: displayTag)
+        return FetchResult(data: data, calibration: calibration, advisory: remoteAdvisory ?? recovered.advisory, routing: routing, displayTag: displayTag)
     }
 
     /// Whether a fetched tree payload is an "empty shell" warranting the

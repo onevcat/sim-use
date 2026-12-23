@@ -224,6 +224,14 @@ enum TwoTreeMerge {
         }
     }
 
+    /// `SIM_USE_SPIKE_TREES=<file>`: both trees as they were read, before any probe.
+    static func dumpTrees(first: AnyObject, second: AnyObject, display: CGRect) {
+        guard let path = ProcessInfo.processInfo.environment["SIM_USE_SPIKE_TREES"] else { return }
+        let trees: [String: Any] = ["first": first, "second": second, "display": [display.minX, display.minY, display.width, display.height]]
+        guard JSONSerialization.isValidJSONObject(trees) else { return }
+        try? JSONSerialization.data(withJSONObject: trees).write(to: URL(fileURLWithPath: path))
+    }
+
     static func dump(_ outcome: Outcome) {
         guard let path = ProcessInfo.processInfo.environment["SIM_USE_SPIKE_DUMP"] else { return }
         let rows = outcome.verdicts.map { node, verdict, hit -> [String: Any] in
