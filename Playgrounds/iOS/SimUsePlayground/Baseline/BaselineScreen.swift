@@ -49,7 +49,9 @@ struct BaselineScreen: View {
         case "baseline-reorder": { ReorderSceneController() }
         case "baseline-keypad": { KeypadSceneController() }
         default:
-            BaselineOverlay(rawValue: name.replacingOccurrences(of: "baseline-", with: "")).map { overlay in
+            BaselineSystemInterface(rawValue: name.replacingOccurrences(of: "baseline-system-", with: "")).map { interface in
+                { SystemSceneController(interface) }
+            } ?? BaselineOverlay(rawValue: name.replacingOccurrences(of: "baseline-", with: "")).map { overlay in
                 { OverlaySceneController(overlay) }
             }
         }
