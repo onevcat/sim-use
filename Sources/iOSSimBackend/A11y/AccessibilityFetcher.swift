@@ -311,6 +311,9 @@ public struct AccessibilityFetcher {
             let hasChanged = TwoTreeMerge.hasScreenChanged(adding: outcome.added, from: rawRoots(of: info), to: rawRoots(of: again), display: display)
             perf.stage("first tree again")
             perf.note("screen_changed=\(hasChanged ? 1 : 0)")
+            // The probes come next. They fit the new tree better, also when the screen changed.
+            // The calibration is that of the old display frame, so a tree with another one does not fit it.
+            if !isEmptyShellTree(again), rawDisplayFrame(in: rawRoots(of: again)) == display { info = again }
             return hasChanged ? [] : outcome.added
         }
         var confirmed = TwoTreeMerge.Mode.current == .confirm ? try await confirmSecondTree(info) : []
