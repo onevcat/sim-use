@@ -368,6 +368,10 @@ public struct AccessibilityFetcher {
         probe: CollapsedChildrenRecovery.PointProbe,
         nestedProbe: CollapsedChildrenRecovery.PointProbe
     ) async throws -> (base: AnyObject, confirmed: [DeepRead.Node], screenChanged: Bool) {
+        // Measurement only: makes room for a change of the screen between the two trees.
+        if let pause = ProcessInfo.processInfo.environment["SIM_USE_SPIKE_PAUSE"].flatMap(Double.init) {
+            try await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
+        }
         let outcome = try await DeepRead.asTestClient {
             let deeper = try await PlatformElementStore.withStore(isNew: true) {
                 try await target.legacyAccessibilityElements(nestedFormat: true, includeRaw: includeRaw)
