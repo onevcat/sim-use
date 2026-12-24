@@ -160,7 +160,8 @@ public struct AccessibilityFetcher {
             : try await target.legacyAccessibilityElements(nestedFormat: true)
         perf.stage("tree fetch XPC")
         // The check of the routing display sends no accessibility request, so the two identities do not meet.
-        if point == nil, SecondRead.isDuringRouting { early = try SecondRead.start(target) }
+        // An empty shell gets the remote-content retry instead.
+        if point == nil, SecondRead.isDuringRouting, !isEmptyShellTree(info) { early = try SecondRead.start(target) }
 
         // Which display hosts the app. The tree fetch follows the
         // frontmost app on any display; the point hit-test addresses one
@@ -183,6 +184,12 @@ public struct AccessibilityFetcher {
             rootSize: rootFrame.map { SimulatorDisplayTopologyMonitor.RootSize(width: Double($0.width), height: Double($0.height)) }
         )
         perf.stage("routing display check")
+        // Everything below can send hit-tests. While the app answers a test client,
+        // a hit-test can return a covered element. A cached routing answer leaves the tree unfinished here.
+        if let early {
+            _ = await early.result
+            perf.stage("second tree wait")
+        }
         var displayTag = routing.headerTag
         let deviceTypeIdentifier = target.device.deviceTypeIdentifier
         if deviceTypeIdentifier == SimulatorDisplayNames.duoDeviceTypeIdentifier {
@@ -283,7 +290,7 @@ public struct AccessibilityFetcher {
         func confirmSecondTree(_ tree: AnyObject) async throws -> [TwoTreeMerge.Node] {
             guard let display = rawDisplayFrame(in: rawRoots(of: info)) else { return [] }
             // The remote-content retry gives a tree of another process, which the early tree does not fit.
-            if early != nil, remoteAdvisory != nil { return [] }
+            if remoteAdvisory != nil { return [] }
             let outcome = try await TwoTreeMerge.asTestClient {
                 let second = try await (early ?? SecondRead.start(target)).value
                 let extra = second.tree
