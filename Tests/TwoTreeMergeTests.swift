@@ -48,6 +48,19 @@ struct TwoTreeMergeTests {
         #expect(outcome.probes == 1)
     }
 
+    @Test("does not add a text again that the first tree has in the value")
+    func textInValue() async {
+        var text = node("AXStaticText", "", 20, 100, 340, 26); text["AXValue"] = "By signing up you agree"
+        let same = node("AXStaticText", "By signing up you agree", 20, 100, 340, 26)
+        var area = node("AXTextArea", "", 20, 100, 340, 36); area["AXValue"] = "By signing up you agree"
+        let (tree, outcome) = await merge(app([text]), app([area, same]), screen: [text])
+        #expect(outcome.added.isEmpty)
+        #expect(TwoTreeMerge.flatten(tree).count == 2)
+        // The text view itself is another element, also when it has the same text.
+        let nodes = TwoTreeMerge.flatten([text, area])
+        #expect(!TwoTreeMerge.isSame(nodes[0], nodes[1]))
+    }
+
     @Test("adds a link when the hit is the text that has it")
     func addsLinkInText() async {
         let text = node("AXStaticText", "Read the Terms", 20, 100, 200, 20)

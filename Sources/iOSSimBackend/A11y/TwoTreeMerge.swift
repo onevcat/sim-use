@@ -35,6 +35,11 @@ enum TwoTreeMerge {
         let label: String
         let identifier: String
 
+        /// One tree has the text of a read-only text view in the label, and the other one in the value.
+        var text: String {
+            role == "AXStaticText" && label.isEmpty ? raw["AXValue"] as? String ?? "" : label
+        }
+
         var isContainer: Bool { ["AXGroup", "AXScrollArea", "AXApplication", "AXWindow", "AXSheet"].contains(role) }
         var isInteractive: Bool {
             ["AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXTextField", "AXTextArea", "AXSlider", "AXPopUpButton",
@@ -81,7 +86,9 @@ enum TwoTreeMerge {
     }
 
     static func isSame(_ a: Node, _ b: Node) -> Bool {
-        guard let left = a.frame, let right = b.frame, a.label == b.label else { return false }
+        guard let left = a.frame, let right = b.frame else { return false }
+        if a.role == "AXStaticText", b.role == a.role, !a.text.isEmpty, a.text == b.text, overlap(left, right) > 0.5 { return true }
+        guard a.label == b.label else { return false }
         if a.role == b.role, overlap(left, right) > 0.5 { return true }
         // A row and the control in it can both report the name of the row.
         if a.role == b.role, !a.identifier.isEmpty, a.identifier == b.identifier,
