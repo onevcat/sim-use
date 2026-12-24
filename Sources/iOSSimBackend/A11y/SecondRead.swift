@@ -53,7 +53,6 @@ enum SecondRead {
     private static let usesOwnStore = environment["SIM_USE_SPIKE_STORE"] != "shared"
 
     static func start(_ simulator: FBSimulator) throws -> Task<Result, Error> {
-        FBAXSpike.hasOwnTranslator = environment["SIM_USE_SPIKE_OWN"] == "1"
         // Two reads that start together must not both load the frameworks.
         try FBSimulatorControlFrameworkLoader.accessibilityFrameworks.loadPrivateFrameworks(nil)
         if usesOwnStore { precondition(ElementStore.isInstalled) }

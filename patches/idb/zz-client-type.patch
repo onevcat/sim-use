@@ -1,8 +1,8 @@
 diff --git a/FBSimulatorControl/Commands/FBAXTranslationDispatcher.swift b/FBSimulatorControl/Commands/FBAXTranslationDispatcher.swift
-index 53a6d67..d29e66c 100644
+index 53a6d67..dd44784 100644
 --- a/FBSimulatorControl/Commands/FBAXTranslationDispatcher.swift
 +++ b/FBSimulatorControl/Commands/FBAXTranslationDispatcher.swift
-@@ -18,6 +18,37 @@ private final class AXPResponseBox: @unchecked Sendable {
+@@ -18,6 +18,73 @@ private final class AXPResponseBox: @unchecked Sendable {
    var response: AXPTranslatorResponse?
  }
  
@@ -11,8 +11,6 @@ index 53a6d67..d29e66c 100644
 +  /// 0 is no client, 4 is xctest.
 +  @TaskLocal public static var client: UInt64 = 0
 +  @TaskLocal public static var reader: Int = 0
-+  /// Gives the test client a translator of its own, so that no element is shared.
-+  public nonisolated(unsafe) static var hasOwnTranslator = false
 +
 +  /// `crossed`: a read used an element that has the token of another read.
 +  public struct Counts: Sendable {
@@ -37,10 +35,48 @@ index 53a6d67..d29e66c 100644
 +  static func none() { lock.withLock { counts.none += 1 } }
 +}
 +
++/// Lets one thread at a time run the code of AppKit and of the translation
++/// framework. Both have process-wide caches without a lock, so two reads at the
++/// same time crash now and then, most often in a new process. A read opens the
++/// gate while it waits for an answer of the simulator, which is almost all of its
++/// time, so reads still overlap.
++enum FBAXGate {
++  private static let lock = NSLock()
++  private static let key = "FBAXGate.isHeld"
++
++  private static var isHeld: Bool {
++    get { Thread.current.threadDictionary[key] != nil }
++    set { Thread.current.threadDictionary[key] = newValue ? true : nil }
++  }
++
++  /// `body` must not suspend.
++  static func run<T>(_ body: () throws -> T) rethrows -> T {
++    if isHeld { return try body() }
++    lock.lock()
++    isHeld = true
++    defer {
++      isHeld = false
++      lock.unlock()
++    }
++    return try body()
++  }
++
++  static func whileWaiting<T>(_ body: () -> T) -> T {
++    guard isHeld else { return body() }
++    isHeld = false
++    lock.unlock()
++    defer {
++      lock.lock()
++      isHeld = true
++    }
++    return body()
++  }
++}
++
  /// Bridges the asynchronous CoreSimulator accessibility API to the synchronous
  /// callback model `AXPTranslator` expects. Holds the token→request registry and,
  /// per request, performs the translator handshake and converts the lazy AXP
-@@ -33,8 +64,10 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
+@@ -33,8 +100,10 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
    private weak var translator: AXPTranslator?
    private let logger: FBControlCoreLogger?
    private let callbackQueue: DispatchQueue
@@ -53,7 +89,18 @@ index 53a6d67..d29e66c 100644
  
    public init(translator: AXPTranslator, logger: FBControlCoreLogger?) {
      self.translator = translator
-@@ -78,15 +111,15 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
+@@ -46,6 +115,10 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
+   // MARK: - Public
+ 
+   func platformElement(withRequest request: FBAXTranslationRequest, simulator: FBSimulator) async throws -> FBAXPlatformElement {
++    try FBAXGate.run { try makePlatformElement(withRequest: request, simulator: simulator) }
++  }
++
++  private func makePlatformElement(withRequest request: FBAXTranslationRequest, simulator: FBSimulator) throws -> FBAXPlatformElement {
+     // The synchronous XPC round-trips driven below (via the delegate callback)
+     // must never run on the main queue. This `nonisolated` async method runs on
+     // the cooperative executor, off the main actor.
+@@ -78,15 +151,15 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
    private func pushRequest(_ request: FBAXTranslationRequest) {
      lock.lock()
      defer { lock.unlock() }
@@ -72,7 +119,7 @@ index 53a6d67..d29e66c 100644
      }
      lock.unlock()
      if present {
-@@ -99,7 +132,7 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
+@@ -99,7 +172,7 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
    private func request(forToken token: String) -> FBAXTranslationRequest? {
      lock.lock()
      defer { lock.unlock() }
@@ -81,7 +128,7 @@ index 53a6d67..d29e66c 100644
    }
  
    private static func emptyResponse() -> AXPTranslatorResponse? {
-@@ -115,6 +148,7 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
+@@ -115,6 +188,7 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
      guard let request = request(forToken: token) else {
        return { [weak self] _ in
          self?.logger?.log("Request with token \(token) is gone. Returning empty response")
@@ -89,7 +136,7 @@ index 53a6d67..d29e66c 100644
          return Self.emptyResponse()
        }
      }
-@@ -124,6 +158,8 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
+@@ -124,6 +198,8 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
      let timeoutSeconds = request.requestTimeoutSeconds
      let callbackQueue = self.callbackQueue
      return { axRequest in
@@ -98,7 +145,13 @@ index 53a6d67..d29e66c 100644
        logger?.log("Sending Accessibility Request \(String(describing: axRequest))")
        let group = DispatchGroup()
        group.enter()
-@@ -139,9 +175,11 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
+@@ -134,14 +210,16 @@ public final class FBAXTranslationDispatcher: NSObject, AXPTranslationTokenDeleg
+         box.response = innerResponse
+         group.leave()
+       }
+-      let waitResult = group.wait(timeout: .now() + timeoutSeconds)
++      let waitResult = FBAXGate.whileWaiting { group.wait(timeout: .now() + timeoutSeconds) }
+       collector?.addXPCCallDuration(CFAbsoluteTimeGetCurrent() - xpcStart)
  
        if waitResult == .timedOut {
          logger?.log("Accessibility request \(String(describing: axRequest)) timed out after \(timeoutSeconds)s — returning empty response")
@@ -124,27 +177,42 @@ index ec5a0a3..a35dc51 100644
    public var device: SimDevice?
    public var collector: FBAccessibilityProfilingCollector?
    public var logger: FBControlCoreLogger?
+diff --git a/FBSimulatorControl/Commands/FBAccessibilityElement.swift b/FBSimulatorControl/Commands/FBAccessibilityElement.swift
+index a59e935..b1fb5b4 100644
+--- a/FBSimulatorControl/Commands/FBAccessibilityElement.swift
++++ b/FBSimulatorControl/Commands/FBAccessibilityElement.swift
+@@ -62,7 +62,7 @@ public final class FBAccessibilityElement {
+     // callbacks (which capture `request.logger`) actually emit request/response
+     // logging during the serialization walk. Mirrors the `collector` wiring above.
+     request.logger = options.enableLogging ? simulator?.logger : nil
+-    return try request.run(element, options: options)
++    return try FBAXGate.run { try request.run(element, options: options) }
+   }
+ 
+   /// Read the string value of a searchable accessibility key from this element.
+@@ -115,8 +115,10 @@ public final class FBAccessibilityElement {
+     if closed {
+       throw FBAccessibilityError.closedElement(operation: "read the frame of")
+     }
+-    element.axSetBridgeDelegateToken(request.token)
+-    return element.axFrame()
++    return FBAXGate.run {
++      element.axSetBridgeDelegateToken(request.token)
++      return element.axFrame()
++    }
+   }
+ 
+   // MARK: - Descendant search (ownership-transferring)
 diff --git a/FBSimulatorControl/Commands/FBSimulatorAccessibilityCommands.swift b/FBSimulatorControl/Commands/FBSimulatorAccessibilityCommands.swift
-index b11390d..4b06f54 100644
+index b11390d..4d58f40 100644
 --- a/FBSimulatorControl/Commands/FBSimulatorAccessibilityCommands.swift
 +++ b/FBSimulatorControl/Commands/FBSimulatorAccessibilityCommands.swift
-@@ -38,8 +38,18 @@ extension FBSimulator {
-   }()
+@@ -182,7 +182,7 @@ public final class FBSimulatorAccessibilityCommands: AccessibilityOperations {
  
-   @objc public var accessibilityTranslationDispatcher: FBAXTranslationDispatcher {
--    FBSimulator.sharedAccessibilityTranslationDispatcher
-+    FBAXSpike.hasOwnTranslator && FBAXSpike.client != 0
-+      ? FBSimulator.testClientDispatcher.dispatcher : FBSimulator.sharedAccessibilityTranslationDispatcher
-   }
-+
-+  // The dispatcher holds its translator weakly.
-+  private nonisolated(unsafe) static let testClientDispatcher: (translator: AXPTranslator, dispatcher: FBAXTranslationDispatcher) = {
-+    let shared = unsafeBitCast(AXPTranslator.sharedInstance() as AnyObject, to: AXPTranslator.self)
-+    // `init` is ambiguous in Swift: the header declares it two times.
-+    let kind = type(of: shared as AnyObject) as! NSObject.Type
-+    let translator = unsafeBitCast(kind.init() as AnyObject, to: AXPTranslator.self)
-+    return (translator, FBSimulator.createAccessibilityTranslationDispatcher(withTranslator: translator))
-+  }()
- }
- 
- // MARK: - FBSimulatorAccessibilityCommands
+   private func remediationRequired(forSimulator simulator: FBSimulator, element: FBAXPlatformElement) async -> Bool {
+     // A quick check: a non-zero accessibility frame indicates a healthy element.
+-    if !element.axFrame().equalTo(.zero) {
++    if !FBAXGate.run({ element.axFrame() }).equalTo(.zero) {
+       return false
+     }
+     // Otherwise the zero-framed root is stale unless its owning pid is still a live launchd
