@@ -303,7 +303,15 @@ public struct AccessibilityFetcher {
             }
             perf.stage("confirm")
             TwoTreeMerge.dump(outcome)
-            return outcome.added
+            guard !outcome.added.isEmpty else { return [] }
+            // A sheet can come between the two trees and leave the old screen in the second one.
+            let again = try await ElementStore.$current.withValue(ElementStore.Box()) {
+                try await target.legacyAccessibilityElements(nestedFormat: true)
+            }
+            let hasChanged = TwoTreeMerge.isAnyInDefaultTree(outcome.added, rawRoots(of: again))
+            perf.stage("first tree again")
+            perf.note("screen_changed=\(hasChanged ? 1 : 0)")
+            return hasChanged ? [] : outcome.added
         }
         var confirmed = TwoTreeMerge.Mode.current == .confirm ? try await confirmSecondTree(info) : []
 

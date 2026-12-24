@@ -196,6 +196,13 @@ enum TwoTreeMerge {
         return outcome
     }
 
+    /// The first tree did not have the elements to add, because only a test client gets them.
+    /// When the same client gets one now, the screen changed after the first tree.
+    static func isAnyInDefaultTree(_ added: [Node], _ tree: [[String: Any]]) -> Bool {
+        let nodes = flatten(tree)
+        return added.contains { node in nodes.contains { isSame($0, node) } }
+    }
+
     /// The entries are flat, and a tree with one more level would not change them.
     static func append(_ added: [Node], to tree: [[String: Any]]) -> [[String: Any]] {
         let known = flatten(tree)

@@ -61,6 +61,16 @@ struct TwoTreeMergeTests {
         #expect(!TwoTreeMerge.isSame(nodes[0], nodes[1]))
     }
 
+    @Test("sees that a sheet came after the first tree, also when the old screen is still in the second one")
+    func sheetBetweenTrees() async {
+        let old = node("AXButton", "Shared", 20, 100, 100, 40)
+        let sheet = [node("AXButton", "Shared", 20, 500, 100, 40), node("AXButton", "Done", 300, 450, 60, 40)]
+        let (_, outcome) = await merge(app([old]), app([old] + sheet), screen: [old] + sheet)
+        #expect(!outcome.added.isEmpty)
+        #expect(TwoTreeMerge.isAnyInDefaultTree(outcome.added, app(sheet)))
+        #expect(!TwoTreeMerge.isAnyInDefaultTree(outcome.added, app([old])))
+    }
+
     @Test("adds a link when the hit is the text that has it")
     func addsLinkInText() async {
         let text = node("AXStaticText", "Read the Terms", 20, 100, 200, 20)
