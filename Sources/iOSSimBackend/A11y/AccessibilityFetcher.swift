@@ -308,7 +308,7 @@ public struct AccessibilityFetcher {
             let again = try await ElementStore.$current.withValue(ElementStore.Box()) {
                 try await target.legacyAccessibilityElements(nestedFormat: true)
             }
-            let hasChanged = TwoTreeMerge.isAnyInDefaultTree(outcome.added, rawRoots(of: again))
+            let hasChanged = TwoTreeMerge.hasScreenChanged(adding: outcome.added, from: rawRoots(of: info), to: rawRoots(of: again), display: display)
             perf.stage("first tree again")
             perf.note("screen_changed=\(hasChanged ? 1 : 0)")
             return hasChanged ? [] : outcome.added

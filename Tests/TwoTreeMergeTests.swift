@@ -67,8 +67,14 @@ struct TwoTreeMergeTests {
         let sheet = [node("AXButton", "Shared", 20, 500, 100, 40), node("AXButton", "Done", 300, 450, 60, 40)]
         let (_, outcome) = await merge(app([old]), app([old] + sheet), screen: [old] + sheet)
         #expect(!outcome.added.isEmpty)
-        #expect(TwoTreeMerge.isAnyInDefaultTree(outcome.added, app(sheet)))
-        #expect(!TwoTreeMerge.isAnyInDefaultTree(outcome.added, app([old])))
+        func hasChanged(_ new: [[String: Any]]) -> Bool {
+            TwoTreeMerge.hasScreenChanged(adding: outcome.added, from: app([old]), to: app(new), display: display)
+        }
+        #expect(hasChanged([old] + sheet))
+        // The new screen can have only elements that the default tree does not name.
+        #expect(hasChanged([node("AXTabGroup", "", 20, 500, 200, 40)]))
+        #expect(hasChanged([node("AXButton", "Shared", 20, 300, 100, 40)]))
+        #expect(!hasChanged([old]))
     }
 
     @Test("adds a link when the hit is the text that has it")
