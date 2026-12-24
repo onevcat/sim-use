@@ -28,8 +28,23 @@ enum ElementStore {
             current?.elements ?? original(translator, NSSelectorFromString("fakeElementCache"))?.takeUnretainedValue()
         }
         method_setImplementation(method, imp_implementationWithBlock(replacement))
+        if ProcessInfo.processInfo.environment["EXP_REMOTE"] == "skip" { skipRemoteCheck() }
         return true
     }()
+
+    /// `EXP_REMOTE=skip`: the tree for a test client does not ask whether each element is a remote one.
+    /// The framework asks that with a request of its own (attribute 66), and uses the
+    /// answer only to replace the role of a remote element with a fixed one.
+    private static func skipRemoteCheck() {
+        let selector = NSSelectorFromString("_isRemoteElement")
+        guard let kind = NSClassFromString("AXPMacPlatformElement"), let method = class_getInstanceMethod(kind, selector) else { return }
+        typealias Check = @convention(c) (AnyObject, Selector) -> Bool
+        let original = unsafeBitCast(method_getImplementation(method), to: Check.self)
+        let replacement: @convention(block) (AnyObject) -> Bool = { element in
+            FBAXSpike.client == TwoTreeMerge.testClient ? false : original(element, selector)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(replacement))
+    }
 }
 
 /// Spike: the tree for a test client, read while other reads run.
