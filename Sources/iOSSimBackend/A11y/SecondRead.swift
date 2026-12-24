@@ -49,6 +49,7 @@ enum SecondRead {
 
     private static let environment = ProcessInfo.processInfo.environment
     static let isParallel = environment["SIM_USE_SPIKE_READ"] == "parallel"
+    static let isDuringRouting = environment["SIM_USE_SPIKE_READ"] == "routing"
 
     private static let usesOwnStore = environment["SIM_USE_SPIKE_STORE"] != "shared"
 

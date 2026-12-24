@@ -93,6 +93,26 @@ public struct AccessibilityFetcher {
         seedCellWidth: Double = 160,
         seedCellHeight: Double = 80
     ) async throws -> FetchResult {
+        // Without a store of its own, a read in the daemon gets the roles of earlier reads.
+        try FBSimulatorControlFrameworkLoader.accessibilityFrameworks.loadPrivateFrameworks(nil)
+        precondition(ElementStore.isInstalled)
+        return try await ElementStore.$current.withValue(ElementStore.Box()) {
+            try await fetchInCurrentStore(
+                for: simulatorUDID, point: point, logger: logger, maxProbes: maxProbes, minCellSize: minCellSize,
+                seedCellWidth: seedCellWidth, seedCellHeight: seedCellHeight
+            )
+        }
+    }
+
+    private static func fetchInCurrentStore(
+        for simulatorUDID: String,
+        point: AccessibilityPoint?,
+        logger: SimUseLogger,
+        maxProbes: Int,
+        minCellSize: Double,
+        seedCellWidth: Double,
+        seedCellHeight: Double
+    ) async throws -> FetchResult {
         let perf = PerfLog.start()
         _ = FBAXSpike.take()
 
@@ -134,11 +154,13 @@ public struct AccessibilityFetcher {
         // scene all come from it (R158-02, R158-05). A cached routing
         // answer alone could describe the main display's SpringBoard.
         if point == nil { try await SecondRead.compareIfAsked(target) }
-        let early = point == nil && SecondRead.isParallel ? try SecondRead.start(target) : nil
+        var early = point == nil && SecondRead.isParallel ? try SecondRead.start(target) : nil
         var info: AnyObject = TwoTreeMerge.Mode.current == .xctest
             ? try await TwoTreeMerge.asTestClient { try await target.legacyAccessibilityElements(nestedFormat: true) }
             : try await target.legacyAccessibilityElements(nestedFormat: true)
         perf.stage("tree fetch XPC")
+        // The check of the routing display sends no accessibility request, so the two identities do not meet.
+        if point == nil, SecondRead.isDuringRouting { early = try SecondRead.start(target) }
 
         // Which display hosts the app. The tree fetch follows the
         // frontmost app on any display; the point hit-test addresses one
