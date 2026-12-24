@@ -17,12 +17,13 @@ enum TwoTreeMerge {
     }
 
     static let testClient: UInt64 = 4
+    static let testReader = 2
 
+    /// Only requests that `body` makes have this identity, also when another read runs at the same time.
     static func asTestClient<T>(_ body: () async throws -> T) async rethrows -> T {
-        let previous = FBAXTranslationDispatcher.clientType
-        FBAXTranslationDispatcher.clientType = testClient
-        defer { FBAXTranslationDispatcher.clientType = previous }
-        return try await body()
+        try await FBAXSpike.$client.withValue(testClient) {
+            try await FBAXSpike.$reader.withValue(testReader, operation: body)
+        }
     }
 
     struct Node {
@@ -95,7 +96,7 @@ enum TwoTreeMerge {
         extra: [[String: Any]],
         display: CGRect,
         maxProbes: Int,
-        probe: CollapsedChildrenRecovery.PointProbe,
+        probe: @escaping CollapsedChildrenRecovery.PointProbe,
         nestedProbe: CollapsedChildrenRecovery.PointProbe
     ) async -> Outcome {
         let known = flatten(base), nodes = flatten(extra)
@@ -132,6 +133,16 @@ enum TwoTreeMerge {
             return answer
         }
 
+        // Without the rules that need earlier answers, so some of these points are not used.
+        let ahead = ProbeAhead(probe)
+        defer { ahead?.close() }
+        let candidates = ahead == nil ? [] : nodes.filter { node in
+            guard node.role != "AXApplication", let frame = node.frame, !node.label.isEmpty || (node.isInteractive && !node.identifier.isEmpty),
+                  !node.isContainer, !isScrollBar(node), !(node.label.isEmpty && parents.contains(node.index)),
+                  display.contains(CGPoint(x: frame.midX, y: frame.midY)), !known.contains(where: { isSame($0, node) }) else { return false }
+            return node.isInteractive || !ancestors(node).contains { $0.isInteractive }
+        }
+
         for node in nodes where node.role != "AXApplication" {
             guard let frame = node.frame, !node.label.isEmpty || (node.isInteractive && !node.identifier.isEmpty) else { continue }
             func note(_ verdict: Verdict, _ hit: String = "") { outcome.verdicts.append((node, verdict, hit)) }
@@ -151,7 +162,10 @@ enum TwoTreeMerge {
             guard display.contains(center) else { note(.offscreen); continue }
             guard outcome.probes < maxProbes else { note(.budget); continue }
             outcome.probes += 1
-            guard let raw = try? await probe(center), let hit = flatten([raw]).first else {
+            ahead?.prepare(center)
+            ahead?.guess(candidates.lazy.filter { $0.index > node.index }.map { CGPoint(x: $0.frame!.midX, y: $0.frame!.midY) })
+            let answer = if let ahead { await ahead.answer(center) } else { try? await probe(center) }
+            guard let raw = answer, let hit = flatten([raw]).first else {
                 note(.nothing); rejected.append((node, .nothing, "")); continue
             }
             let name = "\(hit.role) \(hit.label)"

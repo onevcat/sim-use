@@ -1,0 +1,77 @@
+diff --git a/FBSimulatorControl/Commands/FBSimulatorAccessibilitySerializer.swift b/FBSimulatorControl/Commands/FBSimulatorAccessibilitySerializer.swift
+index 04c57ec9e..768ded531 100644
+--- a/FBSimulatorControl/Commands/FBSimulatorAccessibilitySerializer.swift
++++ b/FBSimulatorControl/Commands/FBSimulatorAccessibilitySerializer.swift
+@@ -6,6 +6,7 @@
+  */
+ 
+ import AppKit
++import AccessibilityPlatformTranslation
+ import FBControlCore
+ import Foundation
+ 
+@@ -89,6 +90,12 @@ enum FBSimulatorAccessibilitySerializer {
+     // The token must always be set so that the right callback is called.
+     element.axSetBridgeDelegateToken(token)
+ 
++    // One element at a point: all attributes in one request, and not its children.
++    if FastTree.active, seenPids == nil, coverageGrid == nil, keys == FBAXKeys.defaultSet, let ax = element as? AXPMacPlatformElement,
++       let read = fastDictionary(ax, attributes: FastTree.attrs.filter { $0.rawValue != "AXChildren" }) {
++      return read.values
++    }
++
+     let elementPid = element.axTranslationPid
+     seenPids?.insert(elementPid)
+ 
+@@ -210,6 +217,26 @@ enum FBSimulatorAccessibilitySerializer {
+     return values
+   }
+ 
++  // Spike only: the attributes in one request. Nil when one of them is missing.
++  private static func fastDictionary(
++    _ ax: AXPMacPlatformElement, attributes: [NSAccessibility.Attribute]
++  ) -> (values: [String: Any], children: [FBAXPlatformElement]?)? {
++    guard let d = ax.accessibilityMultipleAttributes(attributes),
++          let role = d["AXRole"] as? String, let rect = d["AXFrame"] as? NSValue,
++          let enabled = d["AXEnabled"] as? NSNumber, let traits = d["AXTraits"] as? NSNumber else { return nil }
++    let frame = rect.rectValue
++    var result: [String: Any] = [
++      "AXFrame": NSStringFromRect(frame), "role": role,
++      "frame": ["x": frame.origin.x, "y": frame.origin.y, "width": frame.width, "height": frame.height],
++      "type": role.hasPrefix(axPrefix) ? String(role.dropFirst(2)) : role,
++      "enabled": enabled.boolValue, "traits": Array(AXExtractTraits(traits.uint64Value)), "pid": ax.axTranslationPid,
++    ]
++    result["AXLabel"] = ensureJSONSerializable(d["AXDescription"])
++    result["AXUniqueId"] = ensureJSONSerializable(d["AXIdentifier"])
++    result["AXValue"] = ensureJSONSerializable(d["AXValue"])
++    return (result, d["AXChildren"] as? [FBAXPlatformElement])
++  }
++
+   private static func nestedRecursiveDescription(
+     fromElement element: FBAXPlatformElement,
+     token: String,
+@@ -218,6 +245,15 @@ enum FBSimulatorAccessibilitySerializer {
+     coverageGrid: FBAccessibilityCoverageGrid?,
+     seenPids: SeenPIDs?
+   ) -> [String: Any] {
++    if FastTree.active, seenPids != nil, coverageGrid == nil, keys == FBAXKeys.defaultSet, let ax = element as? AXPMacPlatformElement {
++      ax.axSetBridgeDelegateToken(token)
++      if let read = fastDictionary(ax, attributes: FastTree.attrs), let children = read.children {
++        seenPids?.insert(ax.axTranslationPid)
++        var result = read.values
++        result["children"] = children.map {nestedRecursiveDescription(fromElement:$0,token:token,keys:keys,collector:collector,coverageGrid:coverageGrid,seenPids:seenPids)}
++        return result
++      }
++    }
+     var values = accessibilityDictionary(forElement: element, token: token, keys: keys, collector: collector, coverageGrid: coverageGrid, seenPids: seenPids, discoveryMethod: discoveryMethodRecursive)
+     var childrenValues: [[String: Any]] = []
+     for child in element.axChildren() {
+@@ -228,3 +264,8 @@ enum FBSimulatorAccessibilitySerializer {
+     return values
+   }
+ }
++
++private enum FastTree {
++  static let active = getenv("AX_FAST") != nil
++  static let attrs = ["AXRole", "AXFrame", "AXIdentifier", "AXDescription", "AXValue", "AXEnabled", "AXTraits", "AXChildren"].map { NSAccessibility.Attribute(rawValue: $0) }
++}

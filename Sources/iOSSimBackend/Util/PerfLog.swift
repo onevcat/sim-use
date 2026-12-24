@@ -25,6 +25,10 @@ public final class PerfLog {
     private var probeStageDurations: [String: Double] = [:]
     private var stageDurations: [String: Double] = [:]
     var probePhase = "objectAtPoint"
+    private var notes: [String] = []
+    func note(_ text: String) {
+        if PerfLog.isEnabled { notes.append(text) }
+    }
 
     private init() {
         let now = DispatchTime.now()
@@ -74,7 +78,8 @@ public final class PerfLog {
                 .map { ($0, stageDurations[$1] ?? 0) }
             let other = sinceStart - parts.reduce(0) { $0 + $1.1 }
             emit("[READ] " + (parts + [("other", other), ("total", sinceStart)]).map { "\($0)=\(fmt($1))" }.joined(separator: " ")
-                + " check_count=\(probeStageCounts["check"] ?? 0) probe_count=\(probeStageCounts["objectAtPoint"] ?? 0)")
+                + " " + stageDurations.map { "[\($0.key.replacingOccurrences(of: " ", with: "_"))]=\(fmt($0.value))" }.sorted().joined(separator: " ")
+                + " check_count=\(probeStageCounts["check"] ?? 0) probe_count=\(probeStageCounts["objectAtPoint"] ?? 0) " + notes.joined(separator: " "))
         }
         if !probeDurations.isEmpty {
             let sorted = probeDurations.sorted()

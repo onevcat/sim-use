@@ -94,7 +94,7 @@ public struct AccessibilityFetcher {
         seedCellHeight: Double = 80
     ) async throws -> FetchResult {
         let perf = PerfLog.start()
-        FBAXTranslationDispatcher.clientType = TwoTreeMerge.Mode.current == .xctest ? TwoTreeMerge.testClient : 0
+        _ = FBAXSpike.take()
 
         let simulatorSet = try await getSimulatorSet(
             deviceSetPath: nil,
@@ -133,7 +133,11 @@ public struct AccessibilityFetcher {
         // unfolded iPhone Duo), its calibration and the place of an inset
         // scene all come from it (R158-02, R158-05). A cached routing
         // answer alone could describe the main display's SpringBoard.
-        var info: AnyObject = try await target.legacyAccessibilityElements(nestedFormat: true)
+        if point == nil { try await SecondRead.compareIfAsked(target) }
+        let early = point == nil && SecondRead.isParallel ? try SecondRead.start(target) : nil
+        var info: AnyObject = TwoTreeMerge.Mode.current == .xctest
+            ? try await TwoTreeMerge.asTestClient { try await target.legacyAccessibilityElements(nestedFormat: true) }
+            : try await target.legacyAccessibilityElements(nestedFormat: true)
         perf.stage("tree fetch XPC")
 
         // Which display hosts the app. The tree fetch follows the
@@ -256,14 +260,14 @@ public struct AccessibilityFetcher {
         // Elements that the app gives only to a test client, and that the hit-test found.
         func confirmSecondTree(_ tree: AnyObject) async throws -> [TwoTreeMerge.Node] {
             guard let display = rawDisplayFrame(in: rawRoots(of: info)) else { return [] }
-            // For tests: time to change the screen between the two reads.
-            if let pause = ProcessInfo.processInfo.environment["SIM_USE_SPIKE_PAUSE"].flatMap(Double.init) {
-                try await Task.sleep(nanoseconds: UInt64(pause * 1e9))
-            }
+            // The remote-content retry gives a tree of another process, which the early tree does not fit.
+            if early != nil, remoteAdvisory != nil { return [] }
             let outcome = try await TwoTreeMerge.asTestClient {
-                let extra = try await target.legacyAccessibilityElements(nestedFormat: true)
+                let second = try await (early ?? SecondRead.start(target)).value
+                let extra = second.tree
                 perf.stage("second tree")
-                TwoTreeMerge.dumpTrees(first: tree, second: extra, display: display)
+                perf.note("second_own=\(Int(second.milliseconds))")
+                TwoTreeMerge.dumpTrees(first: info, second: extra, display: display)
                 perf.probePhase = "check"
                 defer { perf.probePhase = "objectAtPoint" }
                 return await TwoTreeMerge.confirm(
@@ -309,6 +313,8 @@ public struct AccessibilityFetcher {
 
         let data = try serializeAccessibilityInfo(tree)
         perf.stage("serialize")
+        let counts = FBAXSpike.take()
+        perf.note("sent=\(counts.sent) crossed=\(counts.crossed) gone=\(counts.gone) late=\(counts.late) none=\(counts.none)")
         perf.finish()
         return FetchResult(data: data, calibration: calibration, advisory: remoteAdvisory ?? recovered.advisory, routing: routing, displayTag: displayTag)
     }
@@ -689,6 +695,12 @@ public enum CollapsedChildrenRecovery {
 
         let budget = ProbeBudget(maxProbes)
         ProbeOrder.shared.reset()
+        ProbeOrder.shared.ahead = ProbeAhead(probe)
+        defer {
+            if let ahead = ProbeOrder.shared.ahead { perf?.note("probes_unused=\(ahead.unused)") }
+            ProbeOrder.shared.ahead?.close()
+            ProbeOrder.shared.ahead = nil
+        }
         let tuning = Tuning(
             minCellSize: max(1, minCellSize),
             seedCellWidth: max(1, seedCellWidth),
@@ -1047,6 +1059,11 @@ public enum CollapsedChildrenRecovery {
 
             if order.isLikelyEmpty(cell, extra: item.extra) { continue }
 
+            order.ahead?.prepare(centre)
+            order.ahead?.guess(queue.next(ProbeAhead.width).lazy.map { CGPoint(x: $0.midX, y: $0.midY) }.filter { point in
+                !covered.contains { $0.insetBy(dx: -touchTargetSlop, dy: -touchTargetSlop).contains(point) }
+                    && !order.knownRects.contains { $0.contains(point) }
+            })
             await order.turn(session, extra: item.extra)
             guard budget.remaining > 0 else { break drain }
             // Another region can have found an element here in the meantime, but
@@ -1056,7 +1073,7 @@ public enum CollapsedChildrenRecovery {
 
             let hit: [String: Any]?
             do {
-                hit = try await probe(centre)
+                hit = if let ahead = order.ahead { await ahead.answer(centre) } else { try await probe(centre) }
             } catch {
                 hit = nil
             }
@@ -1370,6 +1387,11 @@ private struct WorkQueue {
         items.insert((rect, area, extra), at: idx)
     }
 
+    /// The cells of `main` that come next, if no hit changes the queue.
+    func next(_ count: Int) -> [CGRect] {
+        items.reversed().lazy.filter { !$0.extra }.prefix(count).map(\.rect)
+    }
+
     /// `extraLast` returns the cells of `main` before the cells that only `EXP_DIVIDE` adds.
     public mutating func pop(extraLast: Bool) -> (rect: CGRect, extra: Bool)? {
         if extraLast, let index = items.lastIndex(where: { !$0.extra }) {
@@ -1464,6 +1486,7 @@ final class ProbeOrder {
         return true
     }
 
+    var ahead: ProbeAhead?
     var running = 1
     var found: String?
     private var waiting: [Int: CheckedContinuation<Void, Never>] = [:]
