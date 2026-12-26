@@ -126,9 +126,10 @@ find_team() {
     teams="$(security find-certificate -a -c "Apple Development" -p 2>/dev/null \
         | awk '/BEGIN CERT/{n++} {print > (dir "/cert" n ".pem")}' dir="$WORK"
         for file in "$WORK"/cert*.pem; do
-            [[ -f "$file" ]] && openssl x509 -in "$file" -noout -checkend 0 >/dev/null 2>&1 \
-                && openssl x509 -in "$file" -noout -subject -nameopt multiline 2>/dev/null \
-                | sed -n 's/^ *organizationalUnitName *= *//p'
+            if [[ -f "$file" ]] && openssl x509 -in "$file" -noout -checkend 0 >/dev/null 2>&1; then
+                openssl x509 -in "$file" -noout -subject -nameopt multiline \
+                    | sed -n 's/^ *organizationalUnitName *= *//p'
+            fi
         done | sort -u)"
     if [[ -z "$teams" || "$(wc -l <<< "$teams")" -gt 1 ]]; then
         print_error "Set DEVELOPMENT_TEAM to the identifier of the team that signs the Playground."
