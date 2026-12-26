@@ -581,9 +581,12 @@ public struct IOSSimTapCommand: SimUseExecutableCommand {
             // whether the address bar is already open.
             let web = tree.flatMap { $0.flattened() }.filter { $0.traits?.contains("WebContent") == true }
             let needsCheck = web.contains { node in
-                if let pid = node.pid, result.webCheck?.pids.contains(pid) == true { return true }
+                if let pid = node.pid {
+                    if result.webCheck?.pids.contains(pid) == true { return true }
+                    if result.zoomedWeb.contains(pid) { return false }
+                }
                 guard let frame = node.frame else { return false }
-                return WebLinkPlacement.needsCheck(isLink: node.type == "Link", x: frame.x, width: frame.width, height: frame.height)
+                return WebLinkPlacement.needsCheck(isLink: node.type == "Link", width: frame.width, height: frame.height)
             }
             if !needsCheck, verification.matchesPoint(snapshot), size.map(isOnScreen) ?? true,
                inspectWebTarget == nil || tree.first?.traits?.contains("WebContent") != true || !SideToolbar.possible(in: cached) {

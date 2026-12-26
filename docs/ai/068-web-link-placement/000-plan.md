@@ -59,16 +59,21 @@ Use fractional link heights as a warning, not as proof of an offset. A
 non-link with both dimensions fractional is not enough by itself. Safari
 reports a 384.696 by 8.631 file input on a zoomed page before a scroll.
 
-For a link with a fractional width, check whether its horizontal origin,
-width and height share a plausible zoom. WebKit maps integer bounds
-through a 1000-point reference. Round each measurement to thousandths
-and find their greatest common divisor. A common step below 100 is too
-small to explain the frame by uniform zoom alone. This lower bound uses
-[WebKit's limit for viewport arguments](https://github.com/WebKit/WebKit/blob/007b79b9c1fe687c589d9d7cb47eff51a6b812ee/Source/WebCore/dom/ViewportArguments.cpp#L66-L69),
-not the zoom of a specific page. This is evidence of compatible units,
-not a measurement of the real page scale. For example, 3.288, 34.524
-and 11.097 all fit 0.411. A height of 11.124 on the same link does not.
-Apply the same test to a single point hit and to links from the visible list.
+To recognize uniform zoom, use the web elements of the same process.
+Require at least two different widths. Round the horizontal origins and
+widths to thousandths and take their greatest common divisor. WebKit
+maps integer bounds through a 1000-point reference. Reject an integral
+step or one below 100 (the [lower limit for viewport arguments](https://github.com/WebKit/WebKit/blob/007b79b9c1fe687c589d9d7cb47eff51a6b812ee/Source/WebCore/dom/ViewportArguments.cpp#L66-L69)
+is 0.1). Every height must fit the horizontal step. Never use a height to
+choose that step: a link at x=16.44 with width 32.88 and height 12.36
+fits 0.120 even though its actual scales can be 0.411 and 0.412.
+
+A repeated column of that one size is not independent evidence. A link
+at half zoom with integer horizontal bounds also needs another element
+that shows the half point. A point query can use other web elements in
+the same live read. Without that evidence, a hit on a fractional link
+requires the full read. Recheck the combined page when the visible list
+adds controls. Keep earlier warnings when evidence is incomplete.
 
 Keep native nodes, integer controls and recognized scene translations
 on their existing paths. When at least three link rows of one process

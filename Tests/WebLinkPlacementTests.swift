@@ -262,6 +262,8 @@ struct WebLinkPlacementTests {
         let links: [Node] = [
             ["role": "AXLink", "pid": 2, "traits": ["WebContent"], "AXLabel": "First link",
              "frame": ["x": 3.288, "y": 113.1, "width": 34.524002, "height": 11.097]],
+            ["role": "AXLink", "pid": 2, "traits": ["WebContent"], "AXLabel": "Third link",
+             "frame": ["x": 3.288, "y": 131.2, "width": 38.223, "height": 11.097]],
             ["role": "AXLink", "pid": 2, "traits": ["WebContent"], "AXLabel": "Second link",
              "frame": ["x": 55.896004, "y": 113.1, "width": 45.209999, "height": 11.097]],
         ]
@@ -276,7 +278,31 @@ struct WebLinkPlacementTests {
         #expect(WebLinkPlacement.risks(in: [changed]) == [2])
     }
 
-    @Test("A matching point on a uniformly zoomed link needs no full read")
+    @Test("Repeated links cannot establish horizontal zoom, even if their heights share a common divisor")
+    func ambiguousZoom() async throws {
+        let column: [Node] = (0..<8).map { i in
+            ["role": "AXLink", "pid": 2, "traits": ["WebContent"], "AXLabel": "Link \(i)",
+             "frame": ["x": 16.44, "y": 120 + 13 * Double(i), "width": 32.88, "height": 12.36]]
+        }
+        #expect(WebLinkPlacement.risks(in: column) == [2])
+        let text: Node = ["role": "AXStaticText", "pid": 2, "traits": ["WebContent"],
+                          "frame": ["x": 3.288, "y": 100, "width": 38.223, "height": 11.097]]
+        #expect(WebLinkPlacement.risks(in: column + [text]) == [2])
+    }
+
+    @Test("Integer widths at half zoom need independent horizontal evidence from the same process")
+    func halfZoom() async throws {
+        let link: Node = ["role": "AXLink", "pid": 2, "traits": ["WebContent"],
+                          "frame": ["x": 4, "y": 120, "width": 42, "height": 13.5]]
+        var text: Node = ["role": "AXStaticText", "pid": 3, "traits": ["WebContent"],
+                          "frame": ["x": 4, "y": 100, "width": 55.5, "height": 10.5]]
+        #expect(WebLinkPlacement.risks(in: [link]) == [2])
+        #expect(WebLinkPlacement.risks(in: [link, text]) == [2])
+        text["pid"] = 2
+        #expect(WebLinkPlacement.risks(in: [link, text]).isEmpty)
+    }
+
+    @Test("An isolated fractional link needs a full read even when the point matches")
     func desktopPoint() async throws {
         let json = #"[{"type":"Application","pid":999999,"frame":{"x":0,"y":0,"width":402,"height":874},"children":[{"type":"Link","role":"AXLink","AXLabel":"First link","pid":2,"traits":["WebContent"],"frame":{"x":3.288,"y":112.964,"width":34.524002,"height":11.097}}]}]"#
         let result = AccessibilityFetcher.FetchResult(data: Data(json.utf8), calibration: nil)
@@ -288,6 +314,21 @@ struct WebLinkPlacementTests {
         _ = try await IOSSimTapCommand.verifiedTarget(entry, cached: cached, touch: .center) { point in
             reads.append(point != nil)
             return result
+        }
+        #expect(reads == [true, false])
+
+        // A point query also reads the frontmost tree. Extra elements
+        // there can confirm the same zoom without another full read.
+        let link: Node = ["role": "AXLink", "pid": 2, "traits": ["WebContent"],
+                          "frame": ["x": 3.288, "y": 112.964, "width": 34.524002, "height": 11.097]]
+        let text: Node = ["role": "AXStaticText", "pid": 2, "traits": ["WebContent"],
+                          "frame": ["x": 3.288, "y": 150, "width": 38.223, "height": 11.097]]
+        var confirmed = result
+        confirmed.zoomedWeb = WebLinkPlacement.assess(in: [text, link]).zoomed
+        reads.removeAll()
+        _ = try await IOSSimTapCommand.verifiedTarget(entry, cached: cached, touch: .center) { point in
+            reads.append(point != nil)
+            return confirmed
         }
         #expect(reads == [true])
     }

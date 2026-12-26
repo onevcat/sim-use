@@ -46,6 +46,8 @@ public struct AccessibilityFetcher {
         public let deepRead: DeepReadReport?
         /// A live probe for web targets that still have their original frame.
         var webCheck: WebTargetCheck?
+        /// A point hit alone cannot establish uniform zoom. Use its live tree as well.
+        var zoomedWeb: Set<Int> = []
         /// The elements that the tree had and a tap cannot reach. They are not in `data`.
         let leftOut: [AccessibilityElement]
         /// Elements below the visible ones, which iOS does not call visible.
@@ -321,9 +323,10 @@ public struct AccessibilityFetcher {
             let data = try serializeAccessibilityInfo(result)
             perf.finish()
             var answer = FetchResult(data: data, calibration: calibration, advisory: placeAdvisory, routing: routing, displayTag: displayTag)
-            let risks = WebLinkPlacement.risks(in: rawRoots(of: info))
-            if !risks.isEmpty {
-                answer.webCheck = WebTargetCheck(pids: risks, display: rootFrame ?? .zero, probe: calibration.wrappedProbe(probe))
+            let page = WebLinkPlacement.assess(in: rawRoots(of: info) + rawRoots(of: result))
+            answer.zoomedWeb = page.zoomed
+            if !page.risks.isEmpty {
+                answer.webCheck = WebTargetCheck(pids: page.risks, display: rootFrame ?? .zero, probe: calibration.wrappedProbe(probe))
             }
             return answer
         }

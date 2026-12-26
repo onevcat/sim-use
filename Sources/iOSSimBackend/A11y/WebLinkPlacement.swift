@@ -51,7 +51,7 @@ enum WebLinkPlacement {
         }
 
         var needsCheck: Bool {
-            WebLinkPlacement.needsCheck(isLink: role == "AXLink", x: frame.minX, width: frame.width, height: frame.height)
+            WebLinkPlacement.needsCheck(isLink: role == "AXLink", width: frame.width, height: frame.height)
         }
 
         func same(as other: Item) -> Bool {
@@ -79,33 +79,56 @@ enum WebLinkPlacement {
     // A page with no links can simply be zoomed. For example, the file
     // upload button in Safari has a fractional width and height before
     // any scroll. Without a link, require a vertical-only signal.
-    nonisolated static func needsCheck(isLink: Bool, x: CGFloat, width: CGFloat, height: CGFloat) -> Bool {
-        guard height != height.rounded() else { return false }
-        if width == width.rounded() { return true }
-        guard isLink else { return false }
+    nonisolated static func needsCheck(isLink: Bool, width: CGFloat, height: CGFloat) -> Bool {
+        height != height.rounded() && (isLink || width == width.rounded())
+    }
 
-        // WebKit maps integer content bounds through a 1000-point reference
-        // on each axis. A desktop layout can have the same rounded zoom on
-        // both axes. Check the horizontal origin as well as both dimensions:
-        // a fractional width alone does not rule out an extra vertical scale.
+    // Infer a unit from horizontal measurements only. Including the height
+    // in the divisor would let vertical drift select its own explanation.
+    private static func uniformZoom(_ page: [Item]) -> Bool {
         func units(_ length: CGFloat) -> Int? {
             Int(exactly: (abs(length) * 1000).rounded())
         }
         func gcd(_ a: Int, _ b: Int) -> Int {
             b == 0 ? a : gcd(b, a % b)
         }
-        guard let left = units(x), let w = units(width), let h = units(height) else { return true }
-        // Do not accept a coincidental common step below 10% page zoom.
-        return gcd(gcd(left, w), h) < 100
+        var step = 0
+        var widths: Set<Int> = []
+        for item in page {
+            guard let x = units(item.frame.minX), let w = units(item.frame.width), w > 0 else { return false }
+            widths.insert(w)
+            step = gcd(step, gcd(x, w))
+        }
+        // Repeated rows of one width are not independent evidence. A page
+        // with only integer horizontal coordinates cannot establish zoom.
+        guard widths.count > 1, step >= 100, step % 1000 != 0 else { return false }
+        return page.allSatisfy { item in
+            guard let h = units(item.frame.height) else { return false }
+            return h > 0 && h.isMultiple(of: step)
+        }
     }
 
-    static func risks(in roots: [Node]) -> Set<Int> {
-        Set(items(roots).filter(\.needsCheck).map(\.pid))
+    struct Assessment {
+        var risks: Set<Int> = []
+        var zoomed: Set<Int> = []
     }
+
+    private static func assess(_ all: [Item]) -> Assessment {
+        var result = Assessment()
+        for (pid, page) in Dictionary(grouping: all, by: \.pid) where page.contains(where: \.needsCheck) {
+            if uniformZoom(page) { result.zoomed.insert(pid) }
+            else { result.risks.insert(pid) }
+        }
+        return result
+    }
+
+    static func assess(in roots: [Node]) -> Assessment { assess(items(roots)) }
+
+    static func risks(in roots: [Node]) -> Set<Int> { assess(in: roots).risks }
 
     static func place(_ roots: [Node], display: CGRect, excluding excluded: Set<Int>, probe: Probe?) async throws -> Result {
         let all = items(roots)
-        let affected = Set(all.filter(\.needsCheck).map(\.pid))
+        let affected = assess(all).risks
         var unchanged = Result(roots: roots, pending: affected)
         // Reconsider an old corner failure only if distinct rows agree.
         // A known scene offset takes precedence over the page model.

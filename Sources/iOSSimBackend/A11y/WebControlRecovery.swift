@@ -73,11 +73,12 @@ enum WebControlRecovery {
             }
             // The list can contain the first scaled link. Do not classify
             // rounding errors from a verified transform as fresh drift.
-            risks.formUnion(WebLinkPlacement.risks(in: added))
+            let completed = append(added, to: roots)
+            if !added.isEmpty { risks.formUnion(WebLinkPlacement.risks(in: completed)) }
             if let transform { risks.remove(transform.pid) }
             let advisory = listing.isComplete ? nil : limitAdvisory
             return Result(
-                roots: append(added, to: roots), advisory: risks.isEmpty ? advisory : WebLinkPlacement.warning,
+                roots: completed, advisory: risks.isEmpty ? advisory : WebLinkPlacement.warning,
                 listed: listing.elements.count, added: added.count, uncorrectedWeb: risks)
         } catch is CancellationError {
             throw CancellationError()
