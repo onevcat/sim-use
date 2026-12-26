@@ -61,6 +61,7 @@ final class RemoteFrameCorrector {
     private let appPid: Int?
     private let app: [String: Any]?
     private let display: CGRect
+    private let interface: CGRect
     private let rawProbe: PointProbe
     private var samples: [Int: [Sample]] = [:]
     private var scenes: [Int: Scene] = [:]
@@ -69,10 +70,11 @@ final class RemoteFrameCorrector {
     /// A page can scroll without end, so the content is read again only once.
     private var canReadAgain = true
 
-    private init(tree: AnyObject, display: CGRect, probe: @escaping PointProbe) {
+    private init(tree: AnyObject, display: CGRect, interfaceSize: CGSize? = nil, probe: @escaping PointProbe) {
         app = (tree as? [[String: Any]])?.first
         appPid = app.flatMap(Self.pid(of:))
         self.display = display
+        interface = interfaceSize.map { CGRect(origin: .zero, size: $0) } ?? display
         rawProbe = probe
     }
 
@@ -81,12 +83,13 @@ final class RemoteFrameCorrector {
     static func recover(
         in tree: AnyObject,
         display: CGRect?,
+        interfaceSize: CGSize? = nil,
         verifyWebFocus: Bool = false,
         probe: @escaping PointProbe,
         recovery: (AnyObject, @escaping PointProbe) async throws -> AnyObject
     ) async throws -> Result {
         guard let display else { return Result(tree: try await recovery(tree, probe), advisory: nil) }
-        let corrector = RemoteFrameCorrector(tree: tree, display: display, probe: probe)
+        let corrector = RemoteFrameCorrector(tree: tree, display: display, interfaceSize: interfaceSize, probe: probe)
         var recovered = try await recovery(tree) { try await corrector.probe($0) }
         if await corrector.findScenes() == .moved {
             corrector.startAgain()
@@ -184,19 +187,29 @@ final class RemoteFrameCorrector {
         let first = await fit(start, of: pid)
         if first == .match { return .correct }
         if canReadAgain, await hasMoved(start) { return .moved }
-        switch await checkOthers(wrong, than: start, of: pid) {
+        let others = await checkOthers(wrong, than: start, of: pid)
+        switch others {
         case .fit: return .correct
         case .moved: return .moved
-        case .doNotFit: break
+        case .doNotFit, .conflict: break
         }
 
         guard let found = await findOffset(of: pid, from: start.point) else {
             let fallback = await failure(of: pid, start: start)
             // Even all the centres together cannot rule out a horizontal offset.
             // Only reconsider frames that the search could not place at all.
-            if first == .missingEdge, case .unknown = fallback,
-               await checkEdgeLinks(initial, than: start, of: pid) { return .correct }
-            return fallback
+            guard case .unknown = fallback else { return fallback }
+            let check: LinkCheck
+            switch first {
+            case .missingEdge: check = start.frame.midY >= interface.maxY ? .clippedCentre : .edge
+            case .belowDisplay: check = .clippedCorner
+            default: return fallback
+            }
+            if check != .edge {
+                guard others != .conflict, start.frame.minY < interface.maxY,
+                      start.frame.minX >= interface.minX, start.frame.maxX <= interface.maxX else { return fallback }
+            }
+            return await checkLinks(initial, first: start, of: pid, check: check) ? .correct : fallback
         }
         let offset = found.offset
         if max(abs(offset.dx), abs(offset.dy)) <= Self.tolerance { return .correct }
@@ -209,7 +222,7 @@ final class RemoteFrameCorrector {
         return .scene(Scene(offset: offset, root: Self.moved(found.root.hit, by: offset)))
     }
 
-    private enum Others { case fit, doNotFit, moved }
+    private enum Others { case fit, doNotFit, conflict, moved }
 
     /// Whether the reported frames are right although `first` does not fill
     /// its frame. One element does not prove an error: the status bar or
@@ -230,12 +243,13 @@ final class RemoteFrameCorrector {
             case .mismatch:
                 if canReadAgain, await hasMoved(other) { return .moved }
                 failing += 1
-            case .missingEdge, .unavailable: continue
+            case .missingEdge, .unavailable, .belowDisplay: continue
             }
             if max(fitting, failing) > Self.otherElements / 2 { break }
         }
         // WebKit finds the nearest element, so one can fit a wrong frame by chance.
-        return fitting >= 2 && fitting > failing ? .fit : .doNotFit
+        if fitting >= 2 && fitting > failing { return .fit }
+        return failing > 0 ? .conflict : .doNotFit
     }
 
     /// Whether the same point still finds the element, but with another frame.
@@ -245,14 +259,18 @@ final class RemoteFrameCorrector {
             && hit["AXLabel"] as? String == sample.hit["AXLabel"] as? String && frame != sample.frame
     }
 
-    private enum Fit { case match, mismatch, unavailable, missingEdge }
+    private enum Fit { case match, mismatch, unavailable, missingEdge, belowDisplay }
 
     private func fit(_ sample: Sample, of pid: Int) async -> Fit {
-        for point in Self.corners(of: sample.frame) {
+        let corners = Self.corners(of: sample.frame)
+        for point in corners {
             guard let hit = try? await rawProbe(point) else {
-                guard let frame = edgeLink(sample.hit, of: pid) else { return .unavailable }
                 let distance = min(abs(point.x - display.minX), abs(display.maxX - point.x))
-                return distance < abs(frame.midX - point.x) ? .missingEdge : .unavailable
+                if let frame = edgeLink(sample.hit, of: pid), distance < abs(frame.midX - point.x) { return .missingEdge }
+                // Only the second corner can be outside if the first one matched on the display.
+                guard point.y >= interface.maxY, interface.contains(corners[0]),
+                      sample.hit["role"] as? String == "AXLink", WebControlRecovery.isWebContent(sample.hit) else { return .unavailable }
+                return .belowDisplay
             }
             guard Self.pid(of: hit) == pid else { return .unavailable }
             guard CollapsedChildrenRecovery.identityKey(for: hit) == CollapsedChildrenRecovery.identityKey(for: sample.hit) else { return .mismatch }
@@ -269,32 +287,52 @@ final class RemoteFrameCorrector {
         return frame
     }
 
+    private enum LinkCheck { case edge, clippedCentre, clippedCorner }
+
     // A non-link found during the search can be a scene root. Exclude mixed
     // scenes, but only use the original grid and flat tree as candidates.
-    private func checkEdgeLinks(_ initial: [Sample], than first: Sample, of pid: Int) async -> Bool {
+    private func checkLinks(_ initial: [Sample], first: Sample, of pid: Int, check: LinkCheck) async -> Bool {
         let flat = (app?["children"] as? [[String: Any]] ?? []).filter { Self.pid(of: $0) == pid }
         guard (samples[pid] ?? []).allSatisfy({ $0.hit["role"] as? String == "AXLink" }),
               flat.allSatisfy({ $0["role"] as? String == "AXLink" }),
-              let firstKey = CollapsedChildrenRecovery.identityKey(for: first.hit),
-              await matchesLink(first.hit, key: firstKey, of: pid, at: Self.middle(of: first.frame)) else { return false }
+              let firstKey = CollapsedChildrenRecovery.identityKey(for: first.hit) else { return false }
 
-        // The grid can hit just one link. Check the flat tree too, counting
-        // the first link against the five-element budget (docs/ai/039).
+        // Never replace a failed check on the screen. A different row at
+        // the lower corner can reveal an offset that all centres hide.
         var seen = Set([firstKey])
+        var count = 0
+        if check == .edge {
+            guard await matchesLink(first.hit, key: firstKey, of: pid, at: Self.middle(of: first.frame)) else { return false }
+            count = 1
+        }
+
         // The narrowest links are most sensitive to a horizontal offset.
+        let bounds = check == .edge ? display : interface
         let links = (flat + initial.map(\.hit)).compactMap { node -> ([String: Any], CGRect)? in
-            guard let frame = edgeLink(node, of: pid), display.contains(frame) else { return nil }
+            guard let frame = check == .clippedCorner ? CollapsedChildrenRecovery.rect(of: node) : edgeLink(node, of: pid),
+                  !frame.isEmpty, bounds.contains(frame), WebControlRecovery.isWebContent(node) else { return nil }
             return (node, frame)
         }
         for (node, frame) in links.sorted(by: { $0.1.width < $1.1.width }) {
             guard let key = CollapsedChildrenRecovery.identityKey(for: node), seen.insert(key).inserted else { continue }
-            for y in [frame.midY] + Self.corners(of: frame).map(\.y) {
-                let point = CGPoint(x: frame.midX, y: y)
+            let middle = Self.middle(of: frame)
+            let points: [CGPoint]
+            if check == .clippedCorner {
+                points = Self.corners(of: frame) + [middle]
+            } else if count == 0 {
+                // A wider centre can hide an offset that the original link would expose.
+                guard frame.width <= first.frame.width else { return false }
+                points = [middle]
+            } else {
+                points = [middle] + Self.corners(of: frame).map { CGPoint(x: frame.midX, y: $0.y) }
+            }
+            for point in points {
                 guard await matchesLink(node, key: key, of: pid, at: point) else { return false }
             }
-            if seen.count == Self.otherElements { break }
+            count += 1
+            if count == (check == .clippedCorner ? 3 : Self.otherElements) { break }
         }
-        return seen.count >= 3
+        return count >= 3
     }
 
     private func matchesLink(_ node: [String: Any], key: String, of pid: Int, at point: CGPoint) async -> Bool {
