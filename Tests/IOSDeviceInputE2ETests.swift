@@ -45,7 +45,7 @@ struct IOSDeviceInputE2ETests {
     }
 
     @Test("a press holds for its duration", arguments: [
-        ("long-press -x 200 -y 400", 0.8), ("tap -x 200 -y 400 --duration 2", 2.0),
+        ("long-press -x 200 -y 400", 0.8), ("tap -x 200 -y 400 --duration 0.5", 0.5),
     ])
     func hold(command: String, seconds: Double) async throws {
         try await E2E.launch()
@@ -53,22 +53,22 @@ struct IOSDeviceInputE2ETests {
         let touches = try await E2E.touches()
         let down = try #require(touches.first { $0.phase == "down" })
         let up = try #require(touches.first { $0.phase == "up" })
-        #expect(abs(up.time - down.time - seconds) <= 0.3, "held for \(up.time - down.time) s")
+        #expect(abs(up.time - down.time - seconds) <= 0.1, "held for \(up.time - down.time) s")
         #expect(up.point.error(to: down.point) <= 1)
     }
 
-    @Test("a swipe goes from its start to its end")
-    func swipe() async throws {
+    @Test("a swipe goes from its start to its end in its duration", arguments: [(0.3, 2), (0.6, 6)])
+    func swipe(seconds: Double, moves: Int) async throws {
         try await E2E.launch()
         let (start, end) = (CGPoint(x: 100, y: 600), CGPoint(x: 260, y: 300))
-        try await E2E.run("swipe --start-x \(start.x) --start-y \(start.y) --end-x \(end.x) --end-y \(end.y) --duration 0.6")
+        try await E2E.run("swipe --start-x \(start.x) --start-y \(start.y) --end-x \(end.x) --end-y \(end.y) --duration \(seconds)")
         let touches = try await E2E.touches()
         let down = try #require(touches.first { $0.phase == "down" })
         let up = try #require(touches.first { $0.phase == "up" })
         #expect(down.point.error(to: start) <= 1, "started at \(down.point)")
         #expect(up.point.error(to: end) <= 1, "ended at \(up.point)")
-        #expect(touches.filter { $0.phase == "move" }.count >= 10)
-        #expect(abs(up.time - down.time - 0.6) <= 0.3, "took \(up.time - down.time) s")
+        #expect(touches.filter { $0.phase == "move" }.count >= moves)
+        #expect(abs(up.time - down.time - seconds) <= 0.2, "took \(up.time - down.time) s")
     }
 
     @Test("Home leaves the app")

@@ -46,6 +46,10 @@ read. A refusal sends nothing. Each has its own `code`:
   result is `outcome_unknown`.
 - The helper stays for 0.5 s after an input. CoreDevice drops an input that is
   still on its way when the process ends.
+- The first event of a connection arrives 0.14 s to 0.18 s later than the ones
+  after it. A press or a swipe is thus shorter on the device than it was sent:
+  0.62 s for 0.8 s, and 0.13 s for a swipe of 0.3 s. The helper adds 0.15 s to
+  the pause after the first event.
 - Only iOS 26 and 27 were measured. On other versions the command works and
   gives the advisory `unverified_os_version`.
 
