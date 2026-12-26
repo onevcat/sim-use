@@ -40,6 +40,14 @@ struct WebTargetCheck {
             if try await matches(candidate) { inside = candidate; break }
         }
         guard let inside else { throw Failure() }
+        // A verified interior is sufficient. White space outside a zoomed
+        // control can have no AX object, even on a page that never scrolled.
+        if inside == y {
+            let margin = max(2.5, min(frame.height / 5, 5))
+            if try await matches(y - margin), try await matches(y + margin) {
+                return CGPoint(x: x, y: y)
+            }
+        }
         func edge(_ direction: CGFloat) async throws -> CGFloat {
             var a = inside, b = a + direction * min(1.8 * frame.height, 96)
             guard try await !matches(b) else { throw Failure() }

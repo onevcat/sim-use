@@ -55,8 +55,10 @@ takes precedence over a page correction.
 
 ## Position checks
 
-Use fractional web heights as a warning, not as proof of an offset. They
-can also occur on a zoomed page. Keep native nodes, integer controls and
+Use fractional link heights as a warning, not as proof of an offset. A
+non-link with both dimensions fractional is not enough by itself. Safari
+reports a 384.696 by 8.631 file input on a zoomed page before a scroll.
+Keep native nodes, integer controls and
 recognized scene translations on their existing paths. When at least
 three link rows of one process have fractional heights and a scene offset
 was not found, keep their frames even if the original corner check failed.
@@ -88,8 +90,15 @@ point query. A point query normally makes two requests. A raw read with
 `--max-probes 0` does not run the search.
 
 If verification fails, use the original target's identity and frame to
-find an interior point. Bracket the hit interval above and below, refine
-both boundaries to half a point and check the midpoint again. A missing
-response is not an outside hit. Require a nonempty interval at least five
-points high or refuse the tap. Only the selected target needs this work.
+find an interior point. First check the centre and a point on each side
+of it. Use a fifth of the height, limited to 2.5 to 5 points. Three hits
+on the same element verify at least five points of its interior without
+requiring an object in the white space outside. A single hit cannot do
+this, especially when the centre is already on a row boundary.
+
+Otherwise, search for the selected control, bracket its hit interval
+above and below, refine both boundaries to half a point and check the
+midpoint again. A missing response is not an outside hit. Require an
+interval at least five points high or refuse the tap. Only the selected
+target needs this work.
 A cached batch keeps the check with its tree, not a successful hit result.

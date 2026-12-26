@@ -582,8 +582,8 @@ public struct IOSSimTapCommand: SimUseExecutableCommand {
             let web = tree.flatMap { $0.flattened() }.filter { $0.traits?.contains("WebContent") == true }
             let needsCheck = web.contains { node in
                 if let pid = node.pid, result.webCheck?.pids.contains(pid) == true { return true }
-                guard let h = node.frame?.height else { return false }
-                return h != h.rounded()
+                guard let frame = node.frame else { return false }
+                return WebLinkPlacement.needsCheck(isLink: node.type == "Link", width: frame.width, height: frame.height)
             }
             if !needsCheck, verification.matchesPoint(snapshot), size.map(isOnScreen) ?? true,
                inspectWebTarget == nil || tree.first?.traits?.contains("WebContent") != true || !SideToolbar.possible(in: cached) {

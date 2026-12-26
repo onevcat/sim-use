@@ -50,7 +50,9 @@ enum WebLinkPlacement {
             id = node["AXUniqueId"] as? String
         }
 
-        var hasFractionalHeight: Bool { frame.height != frame.height.rounded() }
+        var needsCheck: Bool {
+            WebLinkPlacement.needsCheck(isLink: role == "AXLink", width: frame.width, height: frame.height)
+        }
 
         func same(as other: Item) -> Bool {
             pid == other.pid && role == other.role && id == other.id && label == other.label && frame == other.frame
@@ -74,18 +76,25 @@ enum WebLinkPlacement {
 
     // The known ratio is a prerequisite for correction, not for the
     // warning. A different reference size can give a different ratio.
+    // A page with no links can simply be zoomed. For example, the file
+    // upload button in Safari has a fractional width and height before
+    // any scroll. Without a link, require a vertical-only signal.
+    nonisolated static func needsCheck(isLink: Bool, width: CGFloat, height: CGFloat) -> Bool {
+        height != height.rounded() && (isLink || width == width.rounded())
+    }
+
     static func risks(in roots: [Node]) -> Set<Int> {
-        Set(items(roots).filter(\.hasFractionalHeight).map(\.pid))
+        Set(items(roots).filter(\.needsCheck).map(\.pid))
     }
 
     static func place(_ roots: [Node], display: CGRect, excluding excluded: Set<Int>, probe: Probe?) async throws -> Result {
         let all = items(roots)
-        let affected = Set(all.filter(\.hasFractionalHeight).map(\.pid))
+        let affected = Set(all.filter(\.needsCheck).map(\.pid))
         var unchanged = Result(roots: roots, pending: affected)
         // Reconsider an old corner failure only if distinct rows agree.
         // A known scene offset takes precedence over the page model.
         for pid in affected.subtracting(excluded) {
-            let rows = all.filter { $0.pid == pid && $0.role == "AXLink" && $0.hasFractionalHeight }
+            let rows = all.filter { $0.pid == pid && $0.role == "AXLink" && $0.needsCheck }
             if Set(rows.map { $0.frame.minY }).count >= 3 { unchanged.scaled.insert(pid) }
         }
         guard affected.count == 1, let pid = unchanged.scaled.first, let probe else { return unchanged }

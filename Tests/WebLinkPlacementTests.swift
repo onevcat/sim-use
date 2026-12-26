@@ -200,4 +200,38 @@ struct WebLinkPlacementTests {
         let row = try #require(CollapsedChildrenRecovery.rect(of: rows[10]))
         #expect(abs(row.midY - 340.5) < 1.5)
     }
+
+    @Test("A zoomed file input without links does not imply vertical drift")
+    func zoomedFileInput() async throws {
+        let web: [Node] = [
+            ["role": "AXHeading", "pid": Int32(2), "traits": ["WebContent"],
+             "frame": ["x": 3.288, "y": 66.11, "width": 159.879, "height": 36.99]],
+            ["role": "AXButton", "pid": Int32(2), "traits": ["WebContent"], "AXLabel": "e2e-file-input",
+             "frame": ["x": 3.288, "y": 125.705, "width": 384.696, "height": 8.631]],
+        ]
+        let result = try await RemoteFrameCorrector.recover(
+            in: web as NSArray, display: display,
+            probe: { _ in Issue.record("Unexpected probe"); return nil }, recovery: { tree, _ in tree })
+        #expect(result.uncorrectedWeb.isEmpty)
+        #expect(result.advisory == nil)
+        #expect(WebLinkPlacement.risks(in: web).isEmpty)
+    }
+
+    @Test("A zoomed target with a verified interior does not need responses in the surrounding whitespace")
+    func zoomedInterval() async throws {
+        let frame = CGRect(x: 3.288, y: 125.705, width: 384.696, height: 8.631)
+        let node: Node = ["role": "AXButton", "type": "Button", "pid": Int32(2), "traits": ["WebContent"],
+                          "AXLabel": "e2e-file-input", "frame": ["x": frame.minX, "y": frame.minY,
+                                                              "width": frame.width, "height": frame.height]]
+        let target = try JSONDecoder().decode(AccessibilityElement.self, from: JSONSerialization.data(withJSONObject: node))
+        var probes: [CGPoint] = []
+        let check = WebTargetCheck(pids: [2], display: display) { point in
+            probes.append(point)
+            return frame.contains(point) ? node : nil
+        }
+        let middle = try #require(try await check.point(for: target))
+        #expect(middle == CGPoint(x: frame.midX, y: frame.midY))
+        #expect(probes.contains { $0.y <= frame.midY - 2.5 })
+        #expect(probes.contains { $0.y >= frame.midY + 2.5 })
+    }
 }
