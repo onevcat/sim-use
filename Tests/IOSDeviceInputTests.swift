@@ -29,11 +29,14 @@ struct IOSDeviceInputTests {
 
     @Test("the helper gets the shared version and the request")
     func arguments() async throws {
-        let json = String(decoding: try JSONEncoder().encode(Self.request), as: UTF8.self)
+        let received = FileManager.default.temporaryDirectory.appendingPathComponent("device-request-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: received) }
         let advisory = try await send("""
-        [[ "$1" == '\(DeviceInputProtocol.version)' && "$2" == send && "$3" == '\(json)' ]] || exit 9
+        [[ "$1" == '\(DeviceInputProtocol.version)' && "$2" == send && $# == 3 ]] || exit 9
+        printf '%s' "$3" > '\(received.path)'
         echo '{"ok":true,"version":"x","osVersion":"26.7.4"}'
         """)
+        #expect(try JSONDecoder().decode(DeviceInputRequest.self, from: Data(contentsOf: received)) == Self.request)
         #expect(advisory == nil)
     }
 
