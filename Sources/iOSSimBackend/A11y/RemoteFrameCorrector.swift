@@ -44,6 +44,8 @@ final class RemoteFrameCorrector {
         let advisory: CommandAdvisory?
         /// Some frames in `tree` are not the ones that their elements report.
         var hasMovedFrames = false
+        var uncorrectedWeb: Set<Int> = []
+        var webTransform: WebLinkPlacement.Transform?
     }
 
     static let unknownPlaceAdvisory = CommandAdvisory(
@@ -67,6 +69,7 @@ final class RemoteFrameCorrector {
     private var scenes: [Int: Scene] = [:]
     private var unplaced: Set<Int> = []
     private var verifiedEditor: Sample?
+    private var foundOffset: Set<Int> = []
     /// A page can scroll without end, so the content is read again only once.
     private var canReadAgain = true
 
@@ -85,10 +88,15 @@ final class RemoteFrameCorrector {
         display: CGRect?,
         interfaceSize: CGSize? = nil,
         verifyWebFocus: Bool = false,
+        checkWeb: Bool = true,
         probe: @escaping PointProbe,
         recovery: (AnyObject, @escaping PointProbe) async throws -> AnyObject
     ) async throws -> Result {
-        guard let display else { return Result(tree: try await recovery(tree, probe), advisory: nil) }
+        guard let display else {
+            let result = try await recovery(tree, probe)
+            let risks = WebLinkPlacement.risks(in: result as? [[String: Any]] ?? [])
+            return Result(tree: result, advisory: risks.isEmpty ? nil : WebLinkPlacement.warning, uncorrectedWeb: risks)
+        }
         let corrector = RemoteFrameCorrector(tree: tree, display: display, interfaceSize: interfaceSize, probe: probe)
         var recovered = try await recovery(tree) { try await corrector.probe($0) }
         if await corrector.findScenes() == .moved {
@@ -99,17 +107,31 @@ final class RemoteFrameCorrector {
         if !corrector.scenes.isEmpty {
             recovered = try await recovery(corrector.treeWithSceneRoots(tree)) { try await corrector.probe($0) }
         }
-        guard !corrector.unplaced.isEmpty, let roots = recovered as? [[String: Any]] else {
-            return Result(tree: recovered, advisory: nil, hasMovedFrames: !corrector.scenes.isEmpty)
+        // Do not lose the whole page, including the visible-element lookup,
+        // when scaled rows failed the corner check. A scene offset wins.
+        if !corrector.unplaced.isEmpty, let roots = recovered as? [[String: Any]] {
+            let scaled = WebLinkPlacement.scaledProcesses(in: roots).subtracting(corrector.foundOffset)
+            corrector.unplaced.subtract(scaled)
         }
+        let moved = !corrector.scenes.isEmpty
+        guard let original = recovered as? [[String: Any]] else {
+            return Result(tree: recovered, advisory: nil, hasMovedFrames: moved)
+        }
+        let web = try await WebLinkPlacement.place(
+            original, display: corrector.interface, excluding: corrector.foundOffset,
+            probe: checkWeb && corrector.canReadAgain ? probe : nil)
+        let roots = web.roots
+        let placed = Result(tree: roots as NSArray, advisory: web.pending.isEmpty ? nil : WebLinkPlacement.warning,
+                            hasMovedFrames: moved, uncorrectedWeb: web.pending, webTransform: web.transform)
+        guard !corrector.unplaced.isEmpty else { return placed }
         if verifyWebFocus {
             corrector.verifiedEditor = await corrector.verifyEditor(in: roots)
         }
         let tree = roots.map(corrector.withoutUnknownFrames) as NSArray
         guard roots.contains(where: corrector.losesUsefulFrame) else {
-            return Result(tree: tree, advisory: nil, hasMovedFrames: !corrector.scenes.isEmpty)
+            return Result(tree: tree, advisory: placed.advisory, hasMovedFrames: moved, uncorrectedWeb: web.pending, webTransform: web.transform)
         }
-        return Result(tree: tree, advisory: unknownPlaceAdvisory, hasMovedFrames: true)
+        return Result(tree: tree, advisory: unknownPlaceAdvisory, hasMovedFrames: true, uncorrectedWeb: web.pending)
     }
 
     /// Corrects the result of one hit-test at `point`.
@@ -211,6 +233,7 @@ final class RemoteFrameCorrector {
             }
             return await checkLinks(initial, first: start, of: pid, check: check) ? .correct : fallback
         }
+        foundOffset.insert(pid)
         let offset = found.offset
         if max(abs(offset.dx), abs(offset.dy)) <= Self.tolerance { return .correct }
         let isPlaced = if found.isCertain {

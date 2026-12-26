@@ -45,6 +45,7 @@ public struct AccessibilityFetcher {
         /// Nil for a point query.
         public let deepRead: DeepReadReport?
         /// The elements that the tree had and a tap cannot reach. They are not in `data`.
+        var webCheck: WebTargetCheck?
         let leftOut: [AccessibilityElement]
         /// Elements below the visible ones, which iOS does not call visible.
         let hiddenBelow: [CutOffElements.HiddenBelow]
@@ -318,7 +319,12 @@ public struct AccessibilityFetcher {
             }
             let data = try serializeAccessibilityInfo(result)
             perf.finish()
-            return FetchResult(data: data, calibration: calibration, advisory: placeAdvisory, routing: routing, displayTag: displayTag)
+            var answer = FetchResult(data: data, calibration: calibration, advisory: placeAdvisory, routing: routing, displayTag: displayTag)
+            let risks = WebLinkPlacement.risks(in: rawRoots(of: info))
+            if !risks.isEmpty {
+                answer.webCheck = WebTargetCheck(pids: risks, display: rootFrame ?? .zero, probe: calibration.wrappedProbe(probe))
+            }
+            return answer
         }
 
         // AX frames are UI-space while the hit-test consumes points on
@@ -365,9 +371,10 @@ public struct AccessibilityFetcher {
             display: rawDisplayFrame(in: rawRoots(of: info)),
             interfaceSize: interfaceSize,
             verifyWebFocus: verifyWebFocus,
+            checkWeb: maxProbes > 0,
             probe: recoveryProbe
         ) { info, probe in
-            try await CollapsedChildrenRecovery.recover(
+            let result = try await CollapsedChildrenRecovery.recover(
                 in: info,
                 probe: probe,
                 logger: logger,
@@ -377,28 +384,23 @@ public struct AccessibilityFetcher {
                 seedCellHeight: seedCellHeight,
                 perf: perf
             )
+            guard !confirmed.isEmpty, let base = result as? [[String: Any]] else { return result }
+            return DeepRead.append(confirmed, to: base) as NSArray
         }
         perf.stage("recover walk")
 
         var tree = recovered.tree
-        if !confirmed.isEmpty, let base = tree as? [[String: Any]] {
-            tree = DeepRead.append(confirmed, to: base) as NSArray
-        }
-
-        // `maxProbes` 0 asks for the tree without a search. In a moved scene, the frames of the
-        // list and of the tree are not in the same space.
         var webAdvisory: CommandAdvisory?
         if maxProbes > 0, !recovered.hasMovedFrames, let roots = tree as? [[String: Any]], let display = rawDisplayFrame(in: roots) {
             let completed = try await WebControlRecovery.complete(
                 roots, display: display, logger: logger,
                 list: { try await visibleWebElements(of: target, appPid: (roots[0]["pid"] as? NSNumber)?.intValue) },
-                probe: recoveryProbe)
+                transform: recovered.webTransform, probe: recoveryProbe)
             tree = completed.roots as NSArray
             webAdvisory = completed.advisory
             perf.note("web controls listed=\(completed.listed) added=\(completed.added)")
             perf.stage("web controls")
         }
-
         // The list of all elements takes seconds on a long web page.
         var cutOffAdvisory: CommandAdvisory?
         var leftOut: [AccessibilityElement] = []
@@ -443,10 +445,15 @@ public struct AccessibilityFetcher {
                 + " outcome=\(report.outcome.rawValue) confirmed=\(report.confirmed)")
         }
         perf.finish()
-        return FetchResult(
+        var answer = FetchResult(
             data: data, calibration: calibration, advisory: advisory, routing: routing,
             displayTag: displayTag, deepRead: deepReport, leftOut: leftOut, hiddenBelow: hiddenBelow
         )
+        if !recovered.uncorrectedWeb.isEmpty {
+            let bounds = interfaceSize.map { CGRect(origin: .zero, size: $0) } ?? rawDisplayFrame(in: rawRoots(of: info))
+            answer.webCheck = WebTargetCheck(pids: recovered.uncorrectedWeb, display: bounds ?? .zero, probe: recoveryProbe)
+        }
+        return answer
     }
 
     /// The visible elements of the web pages of the frontmost app, with the attributes that show

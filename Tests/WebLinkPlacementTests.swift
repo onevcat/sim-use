@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: Apache-2.0
+@testable import iOSSimBackend
+import SimUseCore
+import Foundation
+import Testing
+
+@MainActor
+@Suite("Web positions after a scroll")
+struct WebLinkPlacementTests {
+    private typealias Node = [String: Any]
+    private let display = CGRect(x: 0, y: 0, width: 402, height: 874)
+
+    private func page(height: CGFloat = 21.021, shift: CGFloat = 16, gap: CGFloat = 0) -> [Node] {
+        let rows: [Node] = (0..<29).map { index in
+            let top = 120 + CGFloat(index) * (height + gap) + shift
+            let rect = CGRect(x: 42, y: top, width: 180, height: height)
+            let role = index == 28 ? "Button" : "Link"
+            return ["type": role, "role": "AX" + role, "AXLabel": "Row \(index)", "pid": Int32(2),
+                    "frame": ["x": rect.minX, "y": top, "width": rect.width, "height": height],
+                    "AXFrame": NSStringFromRect(rect), "traits": ["WebContent"],
+                    "activation_point": ["x": rect.midX, "y": rect.midY]]
+        }
+        return [["pid": 1, "type": "Application", "children": rows]]
+    }
+
+    private func place(_ page: [Node], block: Bool = false) async throws -> (RemoteFrameCorrector.Result, [Node], Int) {
+        let rows = try #require(page.first?["children"] as? [Node])
+        var count = 0
+        let result = try await RemoteFrameCorrector.recover(in: page as NSArray, display: display) { point in
+            count += 1
+            guard point.x >= 42, point.x < 222, point.y >= 120, !block || point.y < 440 else { return nil }
+            let index = Int((point.y - 120) / 21)
+            return rows.indices.contains(index) ? rows[index] : nil
+        } recovery: { tree, _ in tree }
+        let output = try #require((result.tree as? [Node])?.first?["children"] as? [Node])
+        return (result, output, count)
+    }
+
+    @Test("A flat tree with no search gaps still needs a check. All web frames use the same transform.")
+    func flatTree() async throws {
+        let (_, rows, count) = try await place(page())
+        #expect(count == 7)
+        for i in [0, 15, 28] {
+            let rect = try #require(CollapsedChildrenRecovery.rect(of: rows[i]))
+            #expect(abs(rect.minY - (120 + CGFloat(i) * 21)) < 1)
+            #expect(abs(rect.height - 21) < 0.01)
+            #expect(NSRectFromString(try #require(rows[i]["AXFrame"] as? String)) == rect)
+            if let point = rows[i]["activation_point"] as? [String: CGFloat], let y = point["y"] {
+                #expect(abs(y - rect.midY) < 1)
+            }
+        }
+    }
+
+    @Test("Integer sizes, including 26.5 rounding to 22, cost no probes", arguments: [21.0, 22.0])
+    func integerHeight(height: Double) async throws {
+        let (result, rows, count) = try await place(page(height: height))
+        #expect(count == 0)
+        #expect(result.advisory == nil)
+        #expect(CollapsedChildrenRecovery.rect(of: rows[0])?.minY == 136)
+    }
+
+    @Test("When the second boundary cannot be checked the outline keeps the original positions and warns")
+    func conflict() async throws {
+        let (result, rows, count) = try await place(page(), block: true)
+        #expect(count > 0 && count <= 7)
+        #expect(result.advisory?.message.contains("uncorrected") == true)
+        #expect(rows.count == 29)
+        #expect(CollapsedChildrenRecovery.rect(of: rows[0])?.minY == 136)
+    }
+
+    @Test("A centre match on an enlarged web link cannot authorize a numbered tap")
+    func skipShortcut() async throws {
+        let json = #"[{"type":"Application","pid":999999,"frame":{"x":0,"y":0,"width":402,"height":874},"children":[{"type":"Link","role":"AXLink","AXLabel":"Row 516","pid":2,"traits":["WebContent"],"frame":{"x":42,"y":450.837,"width":184,"height":21.021}}]}]"#
+        let result = AccessibilityFetcher.FetchResult(data: Data(json.utf8), calibration: nil)
+        let device = "00000000-0000-0000-0000-000000000000"
+        let (outline, app, pid) = IOSSimDescribeUICommand.render(result, udid: device)
+        let cached = OutlineCache.makePayload(outline: outline, udid: device, appPackage: app, processID: pid)
+        let entry = try #require(cached.entries.first { $0.label == "Row 516" })
+        var reads: [Bool] = []
+        await #expect(throws: AliasVerification.Failure.self) {
+            _ = try await IOSSimTapCommand.verifiedTarget(entry, cached: cached, touch: .center) { point in
+                reads.append(point != nil)
+                return point == nil ? AccessibilityFetcher.FetchResult(data: Data("[]".utf8), calibration: nil) : result
+            }
+        }
+        #expect(reads == [true, false])
+    }
+
+    @Test("A failed whole-page check uses only the selected web element and verifies both sides")
+    func localTarget() async throws {
+        let tree = page(height: 21.042)
+        let rows = try #require(tree.first?["children"] as? [Node])
+        let data = try JSONSerialization.data(withJSONObject: rows)
+        let targets = try JSONDecoder().decode([AccessibilityElement].self, from: data)
+        var count = 0
+        var covered = false
+        let check = WebTargetCheck(pids: [2], display: display) { point in
+            count += 1
+            guard !covered else { return nil }
+            let i = Int((point.y - 120) / 21)
+            return rows.indices.contains(i) ? rows[i] : nil
+        }
+        let native = try JSONDecoder().decode(AccessibilityElement.self, from: Data(#"{"pid":1,"type":"Button"}"#.utf8))
+        #expect(try await check.point(for: native) == nil)
+        #expect(count == 0)
+        let center = try #require(try await check.point(for: targets[10]))
+        #expect(abs(center.y - 340.5) < 1)
+        #expect(count <= 20)
+        covered = true
+        await #expect(throws: WebTargetCheck.Failure.self) { try await check.point(for: targets[10]) }
+    }
+
+    @Test("An enlarged link that fails the old corner check still reaches completion and stays in the list")
+    func oldUnknown() async throws {
+        let tree = page(height: 21.042, shift: 22, gap: 8)
+        let rows = try #require(tree.first?["children"] as? [Node])
+        let result = try await RemoteFrameCorrector.recover(
+            in: tree as NSArray, display: display,
+            probe: { point in
+                guard point.x >= 42, point.x < 222, point.y >= 120 else { return nil }
+                let i = Int((point.y - 120) / 29)
+                return rows.indices.contains(i) ? rows[i] : nil
+            }, recovery: { input, hit in
+                for i in 0..<8 { _ = try await hit(CGPoint(x: 110, y: 124 + 29 * i)) }
+                return input
+            })
+        let out = try #require((result.tree as? [Node])?.first?["children"] as? [Node])
+        #expect(!result.hasMovedFrames)
+        #expect(out.allSatisfy { $0["frame"] != nil })
+        #expect(result.advisory?.message.contains("uncorrected") == true)
+    }
+
+    @Test("A link missing from the grid needs a hit in corrected coordinates")
+    func missingLink() async throws {
+        let tree = page()
+        let rows = try #require(tree.first?["children"] as? [Node])
+        let raw = try #require(CollapsedChildrenRecovery.rect(of: rows[10]))
+        let (placed, out, _) = try await place(tree)
+        let existing = out.filter { $0["AXLabel"] as? String != "Row 10" }
+        let added = try await WebControlRecovery.missing(
+            from: existing, elements: [.init(pid: 2, frame: raw, isText: false)], display: display, transform: placed.webTransform
+        ) { point in rows[Int((point.y - 120) / 21)] }
+        #expect(placed.advisory == nil)
+        #expect(added.first?["AXLabel"] as? String == "Row 10")
+        #expect(added.first.flatMap(CollapsedChildrenRecovery.rect) == CollapsedChildrenRecovery.rect(of: out[10]))
+    }
+}

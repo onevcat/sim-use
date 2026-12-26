@@ -53,13 +53,14 @@ enum WebControlRecovery {
         display: CGRect,
         logger: SimUseLogger,
         list: () async throws -> Listing,
+        transform: WebLinkPlacement.Transform? = nil,
         probe: CollapsedChildrenRecovery.PointProbe
     ) async throws -> Result {
         guard hasWebContent(roots) else { return Result(roots: roots) }
         do {
             try Task.checkCancellation()
             let listing = try await list()
-            let added = try await missing(from: roots, elements: listing.elements, display: display, probe: probe)
+            let added = try await missing(from: roots, elements: listing.elements, display: display, transform: transform, probe: probe)
             return Result(
                 roots: append(added, to: roots), advisory: listing.isComplete ? nil : limitAdvisory,
                 listed: listing.elements.count, added: added.count)
@@ -97,6 +98,7 @@ enum WebControlRecovery {
         from roots: [[String: Any]],
         elements: [Element],
         display: CGRect,
+        transform: WebLinkPlacement.Transform? = nil,
         probe: CollapsedChildrenRecovery.PointProbe
     ) async throws -> [[String: Any]] {
         var known: [CGRect] = []
@@ -110,13 +112,14 @@ enum WebControlRecovery {
 
         var added: [[String: Any]] = []
         for element in elements where !element.isText {
-            let frame = element.frame
+            let placement = transform?.pid == element.pid ? transform : nil
+            let frame = placement?.corrected(element.frame) ?? element.frame
             let centre = CGPoint(x: frame.midX, y: frame.midY)
             guard !frame.isEmpty, display.contains(centre), !known.contains(where: { isSame($0, frame) }) else { continue }
             try Task.checkCancellation()
             var answer: [String: Any]?
             do {
-                answer = try await probe(centre)
+                answer = try await probe(centre).map { placement?.apply($0) ?? $0 }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {}
