@@ -392,8 +392,24 @@ struct RemoteFrameCorrectorTests {
         let page = clippedPage(at: 48, top: 858)
         #expect(try await page.read() == nil)
         #expect(page.published.count == page.links.count)
-        let first = try #require(page.probePoints.firstIndex(of: CGPoint(x: 50, y: 102)))
-        #expect(page.probePoints.count - first == 9)
+        let first = try #require(page.probePoints.firstIndex(of: CGPoint(x: 88, y: 868)))
+        #expect(page.probePoints.count - first == 10)
+    }
+
+    @Test("Matching complete links do not override a clipped link whose centre hits the next row")
+    func clippedCentreHitsNeighbour() async throws {
+        let page = FakePage()
+        // A 12-point shift still finds each widely spaced link at both corners.
+        // At the bottom, the same shift puts the centre in the next row.
+        page.links = zip([100, 150, 200, 846, 866], [90, 91, 92, 80, 80]).map { y, width in
+            CGRect(x: 48, y: y, width: width, height: 20)
+        }
+        page.reportedOffset = 12
+        page.flatLinks = true
+        page.grid = [850, 104, 154, 204].map { CGPoint(x: 240, y: $0) }
+        #expect(try await page.read() == .remoteFramesUnknown)
+        #expect(page.probePoints.last == CGPoint(x: 88, y: 868))
+        #expect(page.published.isEmpty)
     }
 
     @Test("A different link at the replacement point rejects the page", arguments: [0, 48])

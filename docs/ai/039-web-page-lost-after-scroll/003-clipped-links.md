@@ -27,7 +27,10 @@ are on the screen. Keep the original bounds for the offset search.
 If only the first centre is outside, use a complete link no wider than the
 first one. The centre of a wider link can hide a horizontal shift. Keep the
 budget of five distinct links and 13 points. If the lower corner is the
-missing point, require three complete links to pass both corners and the
-centre. A mismatch on a replacement ends the check. A successful read
+missing point, first check the original centre if it is on the screen. A
+shift can put that centre on the next row even when the other rows are
+far apart and all their checks pass. Also require three complete links to
+pass both corners and the centre, for at most ten points in total. A
+mismatch ends the check. A successful read
 also looks up the controls that now have frames. Count those requests
 separately from the verification budget.

@@ -300,11 +300,12 @@ final class RemoteFrameCorrector {
         // Never replace a failed check on the screen. A different row at
         // the lower corner can reveal an offset that all centres hide.
         var seen = Set([firstKey])
-        var count = 0
-        if check == .edge {
-            guard await matchesLink(first.hit, key: firstKey, of: pid, at: Self.middle(of: first.frame)) else { return false }
-            count = 1
+        let centre = Self.middle(of: first.frame)
+        if check == .edge || (check == .clippedCorner && interface.contains(centre)) {
+            guard await matchesLink(first.hit, key: firstKey, of: pid, at: centre) else { return false }
         }
+        // A clipped corner still requires three complete links, even if its centre matched.
+        var count = check == .edge ? 1 : 0
 
         // The narrowest links are most sensitive to a horizontal offset.
         let bounds = check == .edge ? display : interface
