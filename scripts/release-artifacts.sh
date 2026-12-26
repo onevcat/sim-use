@@ -108,16 +108,19 @@ bundle_resource_root() {
 }
 
 verify_unique_rpaths() {
-  local executable="$1" rpath norm dup_rpaths
-  local -a raw_rpaths normalized_rpaths
-  mapfile -t raw_rpaths < <(otool -arch arm64 -l "$executable" 2>/dev/null | awk '/LC_RPATH/{r=1} r==1 && /path/{print $2; r=0}')
-  for rpath in "${raw_rpaths[@]}"; do
-    norm="$rpath"
-    norm="${norm//@loader_path/__EXE__}"
-    norm="${norm//@executable_path/__EXE__}"
-    normalized_rpaths+=("$norm")
-  done
-  dup_rpaths="$(printf '%s\n' "${normalized_rpaths[@]}" | sort | uniq -d | tr '\n' ' ')"
+  local executable="$1" dup_rpaths
+  # macOS ships Bash 3.2 without mapfile. Keep each path intact, including spaces.
+  dup_rpaths="$(
+    otool -arch arm64 -l "$executable" | awk '
+      $1 == "cmd" { rpath = ($2 == "LC_RPATH") }
+      rpath && $1 == "path" {
+        sub(/^[[:space:]]*path[[:space:]]+/, "")
+        sub(/ \(offset [0-9]+\)$/, "")
+        gsub(/@(loader_path|executable_path)/, "__EXE__")
+        print
+      }
+    ' | sort | uniq -d | tr '\n' ' '
+  )"
   if [[ -n "${dup_rpaths// /}" ]]; then
     fail "$(basename "$executable") has duplicate rpaths (post-normalisation): ${dup_rpaths%% }. Homebrew's relocate pass will strip duplicates and ad-hoc resign, destroying any Developer ID + notary signature. Fix scripts/build.sh::sanitize_rpaths so the emitted set is unique after @loader_path/@executable_path collapse."
   fi
