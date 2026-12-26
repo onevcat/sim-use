@@ -352,9 +352,18 @@ public struct AccessibilityFetcher {
             perf.stage("deep read")
         }
 
+        // A rotated secondary display keeps a portrait application frame.
+        // Web link checks use points on the interface, not the panel.
+        let interfaceSize: CGSize?
+        if case .secondary = routing, let size = calibration.uiScreenSize() {
+            interfaceSize = CGSize(width: size.width, height: size.height)
+        } else {
+            interfaceSize = nil
+        }
         let recovered = try await RemoteFrameCorrector.recover(
             in: info,
             display: rawDisplayFrame(in: rawRoots(of: info)),
+            interfaceSize: interfaceSize,
             verifyWebFocus: verifyWebFocus,
             probe: recoveryProbe
         ) { info, probe in

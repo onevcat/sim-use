@@ -103,6 +103,9 @@ private final class FakePage {
 
     /// One link every 40 points. The first one is under the status bar.
     var links = (0..<20).map { CGRect(x: 51, y: 34 + $0 * 40, width: $0 == 0 ? 60 : 44 + $0 % 3, height: 20) }
+    var interfaceSize: CGSize?
+    var grid = FakePage.points
+    var wrongLinkAt: CGPoint?
     var covered: Set<Int> = []
     var flatLinks = false
     var missingEdge = false
@@ -120,6 +123,7 @@ private final class FakePage {
     private func hit(_ point: CGPoint) -> [String: Any]? {
         if movingProbes.contains(probePoints.count) { links = links.map { $0.offsetBy(dx: 0, dy: -0.01) } }
         probePoints.append(point)
+        guard point.y < (interfaceSize?.height ?? FakeScreen.display.maxY) else { return nil }
         if missingEdge, point.x < 24 || point.x > FakeScreen.display.width - 24 {
             guard coveredEdge else { return nil }
             return FakeScreen.node(.init(pid: 3, label: "cover", area: .zero, frame: FakeScreen.display))
@@ -136,18 +140,21 @@ private final class FakePage {
         let index = links.indices.min { distance(links[$0]) < distance(links[$1]) }!
         var node = FakeScreen.node(.init(
             pid: Self.pid, label: "Link \(index)", area: .zero, frame: links[index].offsetBy(dx: 0, dy: reportedOffset), role: "AXLink"))
+        if point == wrongLinkAt { node["AXLabel"] = "Another link" }
         if webContent { node["traits"] = ["WebContent", "Link"] }
         return node
     }
 
     /// The advisory of one read. Nil when the frames stay.
     func read() async throws -> CommandAdvisory.Kind? {
-        let flat = flatLinks ? Self.points.dropFirst().compactMap { hit($0) } : []
-        let points = flatLinks ? Array(Self.points.prefix(1)) : Self.points
+        let flat = flatLinks ? grid.dropFirst().compactMap { hit($0) } : []
+        let points = flatLinks ? Array(grid.prefix(1)) : grid
         var root = try #require((FakeScreen().tree as? [[String: Any]])?.first)
         if flatLinks { root["children"] = flat }
         probePoints = []
-        let result = try await RemoteFrameCorrector.recover(in: [root] as NSArray, display: FakeScreen.display, probe: { self.hit($0) }) { _, probe in
+        let result = try await RemoteFrameCorrector.recover(
+            in: [root] as NSArray, display: FakeScreen.display, interfaceSize: interfaceSize, probe: { self.hit($0) }
+        ) { _, probe in
             self.reads += 1
             var nodes = flat
             for point in points { if let node = try await probe(point) { nodes.append(node) } }
@@ -351,6 +358,99 @@ struct RemoteFrameCorrectorTests {
         #expect(actual.count == expected.count)
         // The display limits are one point inside the screen.
         #expect(zip(actual, expected).allSatisfy { abs($0.minX - $1.minX) <= 1 && abs($0.minY - $1.minY) <= 1 })
+    }
+
+    private func clippedPage(at x: Int, top: Int, count: Int = 5) -> FakePage {
+        let page = FakePage()
+        page.missingEdge = x == 0
+        page.links = (0..<count).map { CGRect(x: x, y: 100 + 20 * $0, width: 90 + $0, height: 20) }
+        page.links.append(CGRect(x: x, y: top, width: x == 0 ? 90 : 80, height: 20))
+        page.flatLinks = true
+        page.grid = page.links.reversed().map { CGPoint(x: 240, y: $0.minY + 4) }
+        return page
+    }
+
+    @Test("On a turned display the app root is taller than the interface", arguments: [0, 48])
+    func clippedInLandscape(x: Int) async throws {
+        let page = clippedPage(at: x, top: x == 0 ? 393 : 386)
+        page.interfaceSize = CGSize(width: FakeScreen.display.height, height: FakeScreen.display.width)
+        #expect(try await page.read() == nil)
+        #expect(page.published.count == page.links.count)
+    }
+
+    @Test("A centre at or below the bottom uses a complete edge link", arguments: [864, 865, 869])
+    func clippedCentre(top: Int) async throws {
+        let page = clippedPage(at: 0, top: top)
+        #expect(try await page.read() == nil)
+        #expect(page.published.count == page.links.count)
+        let first = try #require(page.probePoints.firstIndex(of: CGPoint(x: 45, y: 110)))
+        #expect(page.probePoints.count - first == 13)
+    }
+
+    @Test("A missing lower corner outside the display permits three complete links")
+    func clippedCorner() async throws {
+        let page = clippedPage(at: 48, top: 858)
+        #expect(try await page.read() == nil)
+        #expect(page.published.count == page.links.count)
+        let first = try #require(page.probePoints.firstIndex(of: CGPoint(x: 88, y: 868)))
+        #expect(page.probePoints.count - first == 10)
+    }
+
+    @Test("Matching complete links do not override a clipped link whose centre hits the next row")
+    func clippedCentreHitsNeighbour() async throws {
+        let page = FakePage()
+        // A 12-point shift still finds each widely spaced link at both corners.
+        // At the bottom, the same shift puts the centre in the next row.
+        page.links = zip([100, 150, 200, 846, 866], [90, 91, 92, 80, 80]).map { y, width in
+            CGRect(x: 48, y: y, width: width, height: 20)
+        }
+        page.reportedOffset = 12
+        page.flatLinks = true
+        page.grid = [850, 104, 154, 204].map { CGPoint(x: 240, y: $0) }
+        #expect(try await page.read() == .remoteFramesUnknown)
+        #expect(page.probePoints.last == CGPoint(x: 88, y: 868))
+        #expect(page.published.isEmpty)
+    }
+
+    @Test("A different link at the replacement point rejects the page", arguments: [0, 48])
+    func replacementMismatch(x: Int) async throws {
+        let page = clippedPage(at: x, top: x == 0 ? 865 : 858)
+        let point = CGPoint(x: x == 0 ? 45 : 50, y: x == 0 ? 110 : 102)
+        page.wrongLinkAt = point
+        #expect(try await page.read() == .remoteFramesUnknown)
+        #expect(page.probePoints.contains(point))
+        #expect(page.published.isEmpty)
+    }
+
+    @Test("Without a scene root, a shift into the next row must still reject matching centres", arguments: [0, 48])
+    func clippedShift(x: Int) async throws {
+        let page = clippedPage(at: x, top: x == 0 ? 860 : 853)
+        page.reportedOffset = 5
+        #expect(try await page.read() == .remoteFramesUnknown)
+        #expect(page.published.isEmpty)
+    }
+
+    @Test("Wider links must not replace the only narrow link in a scene without a root")
+    func widerReplacements() async throws {
+        let page = clippedPage(at: 0, top: 865)
+        // A 30-point shift would miss the 40-point link but fit every other centre.
+        page.links[5].size.width = 40
+        #expect(try await page.read() == .remoteFramesUnknown)
+    }
+
+    @Test("An in-bounds miss does not start replacement queries")
+    func inBoundsMiss() async throws {
+        let page = clippedPage(at: 0, top: 863)
+        page.wrongLinkAt = CGPoint(x: 45, y: 873)
+        #expect(try await page.read() == .remoteFramesUnknown)
+        #expect(page.probePoints.last == CGPoint(x: 45, y: 873))
+        #expect(page.probePoints.count == 37)
+    }
+
+    @Test("Two complete links are not enough when the first check is outside", arguments: [0, 48])
+    func clippedSparse(x: Int) async throws {
+        let page = clippedPage(at: x, top: x == 0 ? 865 : 858, count: 2)
+        #expect(try await page.read() == .remoteFramesUnknown)
     }
 
     @Test("A failed centre check rules out the inset even when other links fit", arguments: [0, 2])
