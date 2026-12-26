@@ -29,7 +29,9 @@ struct WebTargetCheck {
                   let rect = CollapsedChildrenRecovery.rect(of: node) else { return false }
             let label = (node["AXLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let id = (node["AXUniqueId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return label == target.normalizedLabel && id == target.normalizedUniqueId
+            let value = (node["AXValue"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = label?.isEmpty == false ? label : value
+            return (name ?? "") == target.displayName && id == target.normalizedUniqueId
                 && rect == CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
         }
         var inside: CGFloat?

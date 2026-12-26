@@ -144,4 +144,60 @@ struct WebLinkPlacementTests {
         #expect(added.first?["AXLabel"] as? String == "Row 10")
         #expect(added.first.flatMap(CollapsedChildrenRecovery.rect) == CollapsedChildrenRecovery.rect(of: out[10]))
     }
+
+    @Test("An unfamiliar scale is not a clean page, even if each top is integral")
+    func unfamiliarScale() async throws {
+        let (result, rows, probes) = try await place(page(height: 21.042, gap: 7.958))
+        #expect(result.uncorrectedWeb == [2])
+        #expect(result.advisory?.kind == .webPositionsUncorrected)
+        #expect(rows.count == 29)
+        #expect(probes == 0)
+    }
+
+    @Test("A single page with conflicting scales does not move an unrelated control")
+    func mixedGeometry() async throws {
+        var tree = page()
+        var input = try #require(tree.first?["children"] as? [Node])
+        let button = CGRect(x: 30, y: 754, width: 80, height: 28)
+        input[28]["frame"] = ["x": button.minX, "y": button.minY, "width": button.width, "height": button.height]
+        input[28]["AXFrame"] = NSStringFromRect(button)
+        tree[0]["children"] = input
+        let (result, rows, _) = try await place(tree)
+        #expect(result.uncorrectedWeb == [2])
+        #expect(CollapsedChildrenRecovery.rect(of: rows[28]) == button)
+    }
+
+    @Test("A web target identified by its value cannot be replaced at the same place")
+    func valueChanged() async throws {
+        var rows = try #require(page().first?["children"] as? [Node])
+        rows[10]["AXLabel"] = nil
+        rows[10]["AXValue"] = "Before"
+        let target = try JSONDecoder().decode(AccessibilityElement.self, from: JSONSerialization.data(withJSONObject: rows[10]))
+        rows[10]["AXValue"] = "After"
+        let check = WebTargetCheck(pids: [2], display: display) { point in
+            let i = Int((point.y - 120) / 21)
+            return rows.indices.contains(i) ? rows[i] : nil
+        }
+        await #expect(throws: WebTargetCheck.Failure.self) { try await check.point(for: target) }
+    }
+
+    @Test("A raw read cannot probe or use an unverified centre")
+    func raw() async throws {
+        let result = try await RemoteFrameCorrector.recover(
+            in: page() as NSArray, display: display, checkWeb: false,
+            probe: { _ in Issue.record("Unexpected probe"); return nil }, recovery: { tree, _ in tree })
+        #expect(result.uncorrectedWeb == [2])
+        #expect(result.webTransform == nil)
+    }
+
+    @Test("The first hit can be just inside the next row, beyond the last midpoint")
+    func nearBeginningOfNextRow() async throws {
+        // At a depth of 11914 the first point can be less than one
+        // sixteenth of a row past the start of the next hit interval.
+        let (result, rows, count) = try await place(page(shift: 11.15))
+        #expect(result.uncorrectedWeb.isEmpty)
+        #expect(count == 7)
+        let row = try #require(CollapsedChildrenRecovery.rect(of: rows[10]))
+        #expect(abs(row.midY - 340.5) < 1.5)
+    }
 }

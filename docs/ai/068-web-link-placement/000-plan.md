@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| **Status** | Planned |
+| **Status** | Implemented |
 | **Anchor date** | 2026-12-26 |
 | **Related** | [Numbered targets](../017-alias-verification/000-plan.md), [Remote frames](../039-web-page-lost-after-scroll/000-investigation.md) |
 
@@ -52,3 +52,44 @@ The 1001:1000 ratio is one observed shape, not a condition for safety.
 If another ratio appears, keep the positions, warn, and check the selected
 control's hit interval without using a scale. A known scene offset still
 takes precedence over a page correction.
+
+## Position checks
+
+Use fractional web heights as a warning, not as proof of an offset. They
+can also occur on a zoomed page. Keep native nodes, integer controls and
+recognized scene translations on their existing paths. When at least
+three link rows of one process have fractional heights and a scene offset
+was not found, keep their frames even if the original corner check failed.
+This also lets the visible-element lookup run. An uncorrected frame can
+identify an element but cannot authorize input.
+
+For a single column with consistent heights, the measured model is
+`reportedY = 1.001 * screenY + offset`. Use the reported height to test
+the scale, not to guess the offset. The difference between two edges in
+single precision can lose 0.00147 point on the test page. Accept up to
+0.002 point, but no more than a quarter of the distance from the integer
+height to the scaled height. The two models do not overlap.
+
+1. Hit a link near one third of the screen list. Use the link that answered,
+   even if that is the next link. Search downward up to its reported height.
+2. Use four points to find a transition to a different link with a shared
+   edge. If the first three midpoints stay in the same link, test the end
+   instead of the fourth midpoint. At scrollY 11914 all four midpoints
+   were inside the same link. The original centres of all 12 missing links
+   hit the following link, so the visible list alone did not recover them.
+3. Predict an independent edge near two thirds of the list. Require the
+   expected link above and a different adjacent link below. The distance
+   to either check must exceed half the uncertainty of the first edge.
+   Use the same map for frames, activation points and missing controls.
+
+This takes at most seven point queries per full read. It does not include
+normal tree recovery, the visible list, or a full read after a numbered
+point query. A point query normally makes two requests. A raw read with
+`--max-probes 0` does not run the search.
+
+If verification fails, use the original target's identity and frame to
+find an interior point. Bracket the hit interval above and below, refine
+both boundaries to half a point and check the midpoint again. A missing
+response is not an outside hit. Require a nonempty interval at least five
+points high or refuse the tap. Only the selected target needs this work.
+A cached batch keeps the check with its tree, not a successful hit result.

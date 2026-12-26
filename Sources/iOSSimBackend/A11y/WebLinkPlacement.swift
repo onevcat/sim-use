@@ -28,6 +28,7 @@ enum WebLinkPlacement {
     struct Result {
         let roots: [Node]
         var pending: Set<Int> = []
+        var scaled: Set<Int> = []
         var transform: Transform?
     }
 
@@ -49,6 +50,8 @@ enum WebLinkPlacement {
             id = node["AXUniqueId"] as? String
         }
 
+        var hasFractionalHeight: Bool { frame.height != frame.height.rounded() }
+
         func same(as other: Item) -> Bool {
             pid == other.pid && role == other.role && id == other.id && label == other.label && frame == other.frame
         }
@@ -69,35 +72,33 @@ enum WebLinkPlacement {
         return found
     }
 
-    static func scaledProcesses(in roots: [Node]) -> Set<Int> {
-        let links = items(roots).filter { $0.role == "AXLink" && $0.frame.height != $0.frame.height.rounded() }
-        return Set(Dictionary(grouping: links, by: \.pid).compactMap { pid, rows in
-            Set(rows.map { $0.frame.minY }).count >= 3 ? pid : nil
-        })
-    }
-
+    // The known ratio is a prerequisite for correction, not for the
+    // warning. A different reference size can give a different ratio.
     static func risks(in roots: [Node]) -> Set<Int> {
-        Set(items(roots).compactMap { item in
-            let h = item.frame.height
-            guard item.role == "AXLink" || item.role == "AXButton" || item.role.contains("TextField") else { return nil }
-            return enlarged(h) || (h != h.rounded() && item.frame.minY != item.frame.minY.rounded()) ? item.pid : nil
-        })
+        Set(items(roots).filter(\.hasFractionalHeight).map(\.pid))
     }
 
     static func place(_ roots: [Node], display: CGRect, excluding excluded: Set<Int>, probe: Probe?) async throws -> Result {
-        let affected = risks(in: roots)
-        let unchanged = Result(roots: roots, pending: affected)
-        guard affected.count == 1, let pid = affected.first, !excluded.contains(pid), let probe else { return unchanged }
-        let page = items(roots).filter { $0.pid == pid }
+        let all = items(roots)
+        let affected = Set(all.filter(\.hasFractionalHeight).map(\.pid))
+        var unchanged = Result(roots: roots, pending: affected)
+        // Reconsider an old corner failure only if distinct rows agree.
+        // A known scene offset takes precedence over the page model.
+        for pid in affected.subtracting(excluded) {
+            let rows = all.filter { $0.pid == pid && $0.role == "AXLink" && $0.hasFractionalHeight }
+            if Set(rows.map { $0.frame.minY }).count >= 3 { unchanged.scaled.insert(pid) }
+        }
+        guard affected.count == 1, let pid = unchanged.scaled.first, let probe else { return unchanged }
+        let page = all.filter { $0.pid == pid }
         let links = page.filter { $0.role == "AXLink" && !$0.label.isEmpty && display.contains($0.frame) }
             .sorted { $0.frame.minY < $1.frame.minY }
         // Do not infer a common origin across columns, overlapping lines or different zoom levels.
-        guard links.count >= 3, links.allSatisfy({ enlarged($0.frame.height) }),
+        guard links.count >= 3, page.allSatisfy({ enlarged($0.frame.height) }),
               zip(links, links.dropFirst()).allSatisfy({ $0.frame.maxY <= $1.frame.minY + 0.01 }),
               let offset = try await translation(links, display: display, probe: probe) else { return unchanged }
 
         let transform = Transform(pid: pid, offset: offset)
-        return Result(roots: roots.map(transform.apply), transform: transform)
+        return Result(roots: roots.map(transform.apply), scaled: [pid], transform: transform)
     }
 
     struct Transform {
@@ -117,8 +118,13 @@ enum WebLinkPlacement {
                 let frame = corrected(item.frame)
                 node["AXFrame"] = NSStringFromRect(frame)
                 node["frame"] = ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height]
-                // The activation point has the same error. Use the centre of the corrected link.
-                node["activation_point"] = nil
+                // A control's activation point need not be its centre.
+                if let point = node["activation_point"] as? [String: Any],
+                   let y = (point["y"] as? NSNumber)?.doubleValue {
+                    var adjusted = point
+                    adjusted["y"] = (y - offset) / scale
+                    node["activation_point"] = adjusted
+                }
             }
             if let children = node["children"] as? [Node] { node["children"] = children.map(apply) }
             return node
@@ -140,8 +146,11 @@ enum WebLinkPlacement {
               anchor.frame.height >= 8, anchor.frame.height <= 32 else { return nil }
         var low = first.midY, high = low + anchor.frame.height
         var neighbour: Item?
-        for _ in 0..<4 {
-            let y = (low + high) / 2
+        for step in 0..<4 {
+            // A first hit just inside a row can leave all four midpoints
+            // in that row. Spend the last probe on the untested end in
+            // that case. The second edge must still confirm the estimate.
+            let y = step == 3 && neighbour == nil ? high : (low + high) / 2
             guard let found = try await hit(first.midX, y) else { return nil }
             if anchor.same(as: found) {
                 low = y

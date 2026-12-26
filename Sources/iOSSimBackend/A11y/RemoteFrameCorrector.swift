@@ -107,12 +107,6 @@ final class RemoteFrameCorrector {
         if !corrector.scenes.isEmpty {
             recovered = try await recovery(corrector.treeWithSceneRoots(tree)) { try await corrector.probe($0) }
         }
-        // Do not lose the whole page, including the visible-element lookup,
-        // when scaled rows failed the corner check. A scene offset wins.
-        if !corrector.unplaced.isEmpty, let roots = recovered as? [[String: Any]] {
-            let scaled = WebLinkPlacement.scaledProcesses(in: roots).subtracting(corrector.foundOffset)
-            corrector.unplaced.subtract(scaled)
-        }
         let moved = !corrector.scenes.isEmpty
         guard let original = recovered as? [[String: Any]] else {
             return Result(tree: recovered, advisory: nil, hasMovedFrames: moved)
@@ -120,6 +114,7 @@ final class RemoteFrameCorrector {
         let web = try await WebLinkPlacement.place(
             original, display: corrector.interface, excluding: corrector.foundOffset,
             probe: checkWeb && corrector.canReadAgain ? probe : nil)
+        corrector.unplaced.subtract(web.scaled)
         let roots = web.roots
         let placed = Result(tree: roots as NSArray, advisory: web.pending.isEmpty ? nil : WebLinkPlacement.warning,
                             hasMovedFrames: moved, uncorrectedWeb: web.pending, webTransform: web.transform)
@@ -195,6 +190,7 @@ final class RemoteFrameCorrector {
 
     private func startAgain() {
         samples = [:]
+        foundOffset = []
         scenes = [:]
         unplaced = []
         canReadAgain = false
@@ -233,9 +229,9 @@ final class RemoteFrameCorrector {
             }
             return await checkLinks(initial, first: start, of: pid, check: check) ? .correct : fallback
         }
-        foundOffset.insert(pid)
         let offset = found.offset
         if max(abs(offset.dx), abs(offset.dy)) <= Self.tolerance { return .correct }
+        foundOffset.insert(pid)
         let isPlaced = if found.isCertain {
             await finds(start, at: Self.middle(of: start.frame.offsetBy(dx: offset.dx, dy: offset.dy)))
         } else {

@@ -44,8 +44,9 @@ public struct AccessibilityFetcher {
         public let displayTag: String?
         /// Nil for a point query.
         public let deepRead: DeepReadReport?
-        /// The elements that the tree had and a tap cannot reach. They are not in `data`.
+        /// A live probe for web targets that still have their original frame.
         var webCheck: WebTargetCheck?
+        /// The elements that the tree had and a tap cannot reach. They are not in `data`.
         let leftOut: [AccessibilityElement]
         /// Elements below the visible ones, which iOS does not call visible.
         let hiddenBelow: [CutOffElements.HiddenBelow]
