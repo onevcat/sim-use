@@ -33,6 +33,11 @@ let fbLinkerFlags: [String] = [
 ] + privateModules.filter { $0.policy == "weak-link" }.flatMap {
     ["-Xlinker", "-weak_library", "-Xlinker", "\(privateHeadersDir)/\($0.name)/\($0.name).tbd"]
 }
+
+// CoreDevice stays out of sim-use: its load alone doubles the start time.
+let helperLinkerFlags: [String] = inputs.filter { $0.policy == "helper-weak-link" }.flatMap {
+    ["-Xlinker", "-weak_library", "-Xlinker", "\(privateHeadersDir)/\($0.name)/\($0.name).tbd"]
+}
 #endif
 
 #if os(Linux)
@@ -129,6 +134,10 @@ let package = Package(
             name: "sim-use",
             targets: ["SimUse"]
         ),
+        .executable(
+            name: "sim-use-device-input",
+            targets: ["DeviceInput"]
+        ),
         .library(
             name: "SimUseCore",
             targets: ["SimUseCore"]
@@ -223,6 +232,25 @@ let package = Package(
                 .copy("Resources"),
             ]
         ),
+        .target(
+            name: "DeviceInputProtocol",
+            path: "Sources/DeviceInputProtocol",
+            plugins: ["VersionPlugin"]
+        ),
+        // Input for physical devices, as a program of its own. See the header
+        // of main.swift. Do not add it as a dependency of another target.
+        .executableTarget(
+            name: "DeviceInput",
+            dependencies: ["DeviceInputProtocol"],
+            path: "Sources/DeviceInput",
+            swiftSettings: [.unsafeFlags(privateModuleMapFlags)],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-dead_strip",
+                    "-Xlinker", "-headerpad_max_install_names",
+                ] + fbLinkerFlags + helperLinkerFlags)
+            ]
+        ),
         .executableTarget(
             name: "SimUse",
             dependencies: [
@@ -257,7 +285,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SimUseTests",
-            dependencies: ["SimUse", "iOSSimBackend", "iOSDeviceBackend", "SimUseCore", "SimUseVideo"],
+            dependencies: ["SimUse", "iOSSimBackend", "iOSDeviceBackend", "SimUseCore", "SimUseVideo", "DeviceInputProtocol"],
             path: "Tests",
             // `Tests/` is the umbrella path; the sub-target test
             // directories below sit under it as separate testTargets.
