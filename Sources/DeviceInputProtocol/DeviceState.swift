@@ -41,6 +41,12 @@ public struct DeviceState: Equatable, Sendable {
         return Connection(transport: connection.transportType ?? "none", tunnelAddress: connection.tunnelIPAddress)
     }
 
+    /// The process ID of `dtuhidd`, which takes the input on the device.
+    public static func inputServicePID(processes: Data) throws -> Int? {
+        try decode(Processes.self, processes, "processes").runningProcesses
+            .first { $0.executable?.hasSuffix("/dtuhidd") == true }?.processIdentifier
+    }
+
     public func refusal(of request: DeviceInputRequest) -> DeviceInputFailure? {
         guard connection.transport == "wired" else {
             return DeviceInputFailure(
@@ -121,6 +127,14 @@ public struct DeviceState: Equatable, Sendable {
         struct Software: Decodable { let osVersionNumber: Version }
         struct Version: Decodable { let stringValue: String }
         let properties: Properties
+    }
+
+    private struct Processes: Decodable {
+        struct Item: Decodable {
+            let executable: String?
+            let processIdentifier: Int
+        }
+        let runningProcesses: [Item]
     }
 
     private struct LockState: Decodable { let passcodeRequired: Bool }

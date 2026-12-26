@@ -112,6 +112,16 @@ struct DeviceStateTests {
         #expect(try DeviceState.connection(details: details(address: "fd30::2")) != before)
     }
 
+    @Test("the process that takes the input is found in the process list")
+    func inputService() throws {
+        func pid(_ items: String) throws -> Int? {
+            try DeviceState.inputServicePID(processes: Data(#"{"result":{"runningProcesses":[\#(items)]}}"#.utf8))
+        }
+        let other = #"{"executable":"file:///sbin/launchd","processIdentifier":1},{"processIdentifier":2}"#
+        #expect(try pid(other + #",{"executable":"file:///System/Developer/usr/libexec/dtuhidd","processIdentifier":4886}"#) == 4886)
+        #expect(try pid(other) == nil)
+    }
+
     @Test("an answer that cannot be read stops the input")
     func unreadable() {
         #expect { try DeviceState(details: Data("{}".utf8), displays: nil, lockState: lock()) } throws: {

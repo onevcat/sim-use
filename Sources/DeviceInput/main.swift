@@ -67,7 +67,7 @@ case ("send", 3):
     }
     _ = checkHost()
     do {
-        finish(DeviceInputReply(osVersion: try await InputSender(request: request).send()))
+        finish(try await InputSender(request: request).send())
     } catch {
         finish(DeviceInputReply(failure: error))
     }

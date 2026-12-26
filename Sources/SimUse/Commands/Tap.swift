@@ -271,6 +271,14 @@ struct Tap: SimUseExecutableCommand {
         return ExecutionResult(x: point.x, y: point.y, kind: "physical", commandAdvisory: advisory)
     }
 
+    static func nativeSpaceRejection(verb: String) -> TargetCapabilityError {
+        .physicalIOS(
+            verb: "\(verb) --coordinate-space native",
+            reason: "points there are always in the present orientation of the screen.",
+            alternative: "Drop --coordinate-space."
+        )
+    }
+
     /// The decision table for tap forms on physical iOS: a point with an
     /// optional --duration, `#<id>` (positional or --id), --label /
     /// --label-contains, and --element-type route; every other form promises
@@ -284,6 +292,7 @@ struct Tap: SimUseExecutableCommand {
         multiTouch: MultiTouchOptions,
         expectation: ActionExpectation? = nil
     ) -> TargetCapabilityError? {
+        if targeting.coordinateSpace == .native { return Self.nativeSpaceRejection(verb: "tap") }
         if multiTouch.fingers > 1 || multiTouch.x2 != nil || multiTouch.y2 != nil {
             return .physicalIOS(
                 verb: "tap --fingers/--x2/--y2",

@@ -111,13 +111,7 @@ struct Swipe: SimUseExecutableCommand {
     }
 
     func physicalFormRejection() -> TargetCapabilityError? {
-        if coordinateSpace == .native {
-            return .physicalIOS(
-                verb: "swipe --coordinate-space native",
-                reason: "points there are always in the present orientation of the screen.",
-                alternative: "Drop --coordinate-space."
-            )
-        }
+        if coordinateSpace == .native { return Tap.nativeSpaceRejection(verb: "swipe") }
         return Tap.durationRejection(verb: "swipe", duration)
     }
 

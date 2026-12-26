@@ -907,12 +907,7 @@ Coordinates are **points** of the screen in its present orientation, with the or
 
 A tap takes about 2 s, because each command connects to the device again. An input must be shorter than 5 s. The position was measured on iOS 26 and 27; on other versions the command works but gives a warning.
 
-After some hundreds of these commands, the input service of the device becomes slow, and short taps can get lost although the command succeeds (measured on an iPad: after about 450). Restart the service, which starts again with the next input:
-
-```bash
-xcrun devicectl device info processes --device $UDID | grep dtuhidd     # shows the pid
-xcrun devicectl device process signal --signal SIGKILL --pid <pid> --device $UDID
-```
+The input service of the device (`dtuhidd`) gets slower with each of these commands, and after some hundreds it loses short taps although the command succeeds. From the 150th input, each command gives the advisory `input_service_worn`, with the command that restarts the service. The service starts again with the next input. sim-use does not restart it itself, because that interrupts other programs that use it, such as Device Hub.
 
 A command that cannot send its input safely sends nothing and fails. With `--json`, `code` has the reason:
 

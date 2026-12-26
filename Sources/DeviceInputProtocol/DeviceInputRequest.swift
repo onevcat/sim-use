@@ -44,13 +44,18 @@ public struct DeviceInputReply: Codable, Equatable, Sendable {
     public var failure: DeviceInputFailure?
     public var coreDevice: String?
     public var osVersion: String?
+    /// The process on the device that took the input. Nil when it is not known.
+    public var inputServicePID: Int?
 
-    public init(failure: DeviceInputFailure? = nil, coreDevice: String? = nil, osVersion: String? = nil) {
+    public init(
+        failure: DeviceInputFailure? = nil, coreDevice: String? = nil, osVersion: String? = nil, inputServicePID: Int? = nil
+    ) {
         ok = failure == nil
         version = DeviceInputProtocol.version
         self.failure = failure
         self.coreDevice = coreDevice
         self.osVersion = osVersion
+        self.inputServicePID = inputServicePID
     }
 }
 

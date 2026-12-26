@@ -17,8 +17,9 @@ module `DeviceInputProtocol` has the request, the reply and the rules below, so
 both programs use the same types and unit tests need no device.
 
 `IOSDeviceInput` starts the helper that is beside sim-use, with the shared
-version. When the helper ends without a reply, the result is
-`outcome_unknown`: it is possible that the input was sent.
+version. A success needs a complete confirmation: exit code 0, `ok`, the same
+version and the version of iOS. When the helper ends without it and without a
+failure, the result is `outcome_unknown`: it is possible that the input was sent.
 
 ## Coordinates
 
@@ -91,7 +92,8 @@ the result of one tap for each connection, on a service that was just started:
 
 - From about 250 connections, some commands end with `outcome_unknown`. The taps
   that get lost at the end are **reported as sent**.
-- A test program without the wait of 0.4 s lost all taps from 240 connections.
+- A test program without the wait of 0.4 s lost 3 of 30 taps at 210 connections,
+  and all taps from 240.
 - The number of connections counts, not the number of inputs: 480 taps over 12
   connections changed nothing.
 - It is not the end of the helper: a helper that closes its connection and stays
@@ -104,8 +106,17 @@ the result of one tap for each connection, on a service that was just started:
   xcrun devicectl device process signal --signal SIGKILL --pid <pid> --device $UDID
   ```
 
+It is not an effect of sim-use. The first series, with all taps lost from 240
+connections, used a small program with the input module of idb at `fae388f`,
+without the changes of this patch except for the coordinates of an iPad.
+
 sim-use does not restart the service, because another client, such as Device
-Hub, can use it at that time. The device test script does it before a run. A
+Hub, can use it at that time. It counts its own inputs for each process of
+`dtuhidd` in `~/.sim-use/<udid>/input-service.json`, and from 150 each command
+gives the advisory `input_service_worn` with the restart command. The helper
+reads the process list while it waits for the delivery. That takes 0.33 s of the
+0.5 s, so a tap is not slower (median of 12: 1.83 s). Inputs of other programs
+are not counted. The device test script restarts the service before a run. A
 connection that stays open, as in the section above, should also keep normal use
 below this limit. That is not measured yet.
 

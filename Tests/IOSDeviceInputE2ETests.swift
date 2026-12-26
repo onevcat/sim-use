@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import CoreGraphics
+import DeviceInputProtocol
 import Foundation
 import Testing
 
@@ -199,21 +200,23 @@ struct IOSDeviceManualE2ETests {
         #expect(down.point.error(to: CGPoint(x: 300, y: 200)) <= 1, "arrived at \(down.point)")
     }
 
+    /// Reads the connection and sends nothing. Fails when the device cannot be reached.
+    private func isWired() async throws -> Bool {
+        let output = try await E2E.devicectl("device info details --json-output -")
+        return try DeviceState.connection(details: Data(output.utf8)).transport == "wired"
+    }
+
     @Test("a device without a cable is refused")
     func unplugged() async throws {
         try await E2E.launch()
-        ask("Unplug the cable, and do not lock the device.")
-        var code: String?
-        try await E2E.waitUntil("a tap is refused because the cable is not connected", timeout: 60) {
-            let result = try await E2E.refusal("tap -x 200 -y 400")
-            code = result.code
-            return result.code == "device_not_wired"
-        }
-        #expect(code == "device_not_wired")
+        ask("Unplug the cable, and do not lock the device. It must be on the same Wi-Fi network as this Mac.")
+        try await E2E.waitUntil("the device is connected by Wi-Fi", timeout: 60) { try await !isWired() }
+        #expect(try await E2E.refusal("tap -x 200 -y 400").code == "device_not_wired")
         ask("Connect the cable again.")
-        try await E2E.waitUntil("a tap arrives again", timeout: 60) {
-            try await E2E.run("tap -x 200 -y 400")
-            return true
-        }
+        try await E2E.waitUntil("the device is connected by cable", timeout: 60) { try await isWired() }
+        #expect(try await E2E.touches().isEmpty)
+        try await E2E.run("tap -x 200 -y 400")
+        let down = try #require(try await E2E.touches().first { $0.phase == "down" })
+        #expect(down.point.error(to: CGPoint(x: 200, y: 400)) <= 1, "arrived at \(down.point)")
     }
 }

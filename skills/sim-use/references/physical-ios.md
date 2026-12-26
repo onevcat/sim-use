@@ -37,7 +37,7 @@ Use it when the app is not development-signed, or when `ui` does not list the el
 - **Look after each input.** Take a new screenshot. A tap takes about 2 s.
 - **A refusal sends nothing.** With `--json`, `code` has the reason. `device_locked` and `device_not_wired` need a person: tell the user. `stale_orientation` (iPad): ask the user to turn it by 90 degrees and back. `point_off_screen`: you probably gave pixels. `unsupported_host`: this Mac cannot do it; do not retry.
 - **`outcome_unknown` is different:** the input was possibly sent. Take a screenshot before you send it again.
-- **Taps that succeed but do nothing:** after some hundreds of inputs, the input service of the device loses short taps. Find its pid with `xcrun devicectl device info processes --device <UDID> | grep dtuhidd`, stop it with `xcrun devicectl device process signal --signal SIGKILL --pid <pid> --device <UDID>`, and send the input again. The service starts again by itself.
+- **Advisory `input_service_worn`:** the input service of the device will soon lose short taps, although the commands succeed. Run the restart command that the advisory shows, then continue. It interrupts other programs that use the service, such as Device Hub.
 
 Rules for this experimental surface:
 

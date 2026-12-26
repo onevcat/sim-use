@@ -10,12 +10,14 @@ struct IOSDeviceInputTests {
     private static let request = DeviceInputRequest(udid: "u", input: .home)
 
     /// Runs `send` with a shell script in place of the helper.
-    private func send(_ script: String, timeout: Duration = .seconds(20)) async throws -> CommandAdvisory? {
+    private func send(
+        _ script: String, timeout: Duration = .seconds(20), home: URL = FileManager.default.temporaryDirectory
+    ) async throws -> CommandAdvisory? {
         let helper = FileManager.default.temporaryDirectory.appendingPathComponent("device-input-\(UUID().uuidString)")
         try Data("#!/bin/bash\n\(script)\n".utf8).write(to: helper)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
         defer { try? FileManager.default.removeItem(at: helper) }
-        return try await IOSDeviceInput.send(Self.request, helper: helper, timeout: timeout)
+        return try await IOSDeviceInput.send(Self.request, helper: helper, timeout: timeout, home: home)
     }
 
     private func failure(_ script: String, timeout: Duration = .seconds(20)) async -> IOSDeviceInputError? {
@@ -34,7 +36,7 @@ struct IOSDeviceInputTests {
         let advisory = try await send("""
         [[ "$1" == '\(DeviceInputProtocol.version)' && "$2" == send && $# == 3 ]] || exit 9
         printf '%s' "$3" > '\(received.path)'
-        echo '{"ok":true,"version":"x","osVersion":"26.7.4"}'
+        echo '{"ok":true,"version":"\(DeviceInputProtocol.version)","osVersion":"26.7.4"}'
         """)
         #expect(try JSONDecoder().decode(DeviceInputRequest.self, from: Data(contentsOf: received)) == Self.request)
         #expect(advisory == nil)
@@ -42,9 +44,37 @@ struct IOSDeviceInputTests {
 
     @Test("a version of iOS that was not measured gives an advisory", arguments: ["18.6", "28.0"])
     func unverified(version: String) async throws {
-        let advisory = try await send(#"echo '{"ok":true,"version":"x","osVersion":"\#(version)"}'"#)
+        let advisory = try await send(#"echo '{"ok":true,"version":"\#(DeviceInputProtocol.version)","osVersion":"\#(version)"}'"#)
         #expect(advisory?.kind == .unverifiedOSVersion)
         #expect(advisory?.message.contains(version) == true)
+    }
+
+    @Test("many inputs to one process of the input service give an advisory, until it starts again")
+    func wornService() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("device-home-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        func reply(_ pid: Int, version: String = "26.7.4") -> String {
+            #"echo '{"ok":true,"version":"\#(DeviceInputProtocol.version)","osVersion":"\#(version)","inputServicePID":\#(pid)}'"#
+        }
+        for _ in 1..<(InputServiceUse.advisoryCount - 1) { _ = try InputServiceUse.record(pid: 7, udid: "u", home: home) }
+        #expect(try await send(reply(7), home: home) == nil)
+
+        let advisory = try #require(try await send(reply(7), home: home))
+        #expect(advisory.kind == .inputServiceWorn)
+        #expect(advisory.message.contains("--pid 7 --device u"))
+        // Both reasons are told, and another device has its own count.
+        let both = try #require(try await send(reply(7, version: "28.0"), home: home))
+        #expect(both.message.contains("--pid 7") && both.message.contains("28.0"))
+        #expect(try InputServiceUse.record(pid: 7, udid: "v", home: home).count == 1)
+
+        #expect(try await send(reply(8), home: home) == nil)
+        #expect(try InputServiceUse.record(pid: 8, udid: "u", home: home).count == 2)
+    }
+
+    @Test("a count that cannot be stored does not fail the command")
+    func unstoredCount() async throws {
+        let reply = #"echo '{"ok":true,"version":"\#(DeviceInputProtocol.version)","osVersion":"26.7.4","inputServicePID":7}'"#
+        #expect(try await send(reply, home: URL(fileURLWithPath: "/dev/null")) == nil)
     }
 
     @Test("a refusal keeps its code, text and hint in the JSON error", arguments: [
@@ -73,8 +103,14 @@ struct IOSDeviceInputTests {
         }
     }
 
-    @Test("a helper that ends without an answer leaves the result unknown", arguments: [
+    @Test("a helper that does not confirm the input leaves the result unknown", arguments: [
         ("kill -ABRT $$", "signal 6"), ("exit 3", "exit code 3"), ("echo garbage", "exit code 0"),
+        // A helper from before `send` existed.
+        (#"echo '{"code":"usage","message":"M","ok":false,"version":"\#(DeviceInputProtocol.version)"}'; exit 64"#, "exit code 64"),
+        (#"echo '{"ok":true,"version":"\#(DeviceInputProtocol.version)","osVersion":"26.7.4"}'; exit 1"#, "exit code 1"),
+        (#"echo '{"ok":true,"version":"\#(DeviceInputProtocol.version)","osVersion":"26.7.4"}'; kill -TERM $$"#, "signal 15"),
+        (#"echo '{"ok":true,"version":"other","osVersion":"26.7.4"}'"#, "exit code 0"),
+        (#"echo '{"ok":true,"version":"\#(DeviceInputProtocol.version)"}'"#, "exit code 0"),
     ])
     func noAnswer(script: String, ending: String) async throws {
         let error = try #require(await failure(script))

@@ -72,8 +72,7 @@ struct Button: SimUseExecutableCommand {
                     alternative: "Use `sim-use button home`, or press the button on the device."
                 )
             }
-            _ = try await IOSDeviceInput.send(.home, udid: device.resolved)
-            return ExecutionResult()
+            return ExecutionResult(commandAdvisory: try await IOSDeviceInput.send(.home, udid: device.resolved))
         case .iOSSim, .none:
             return try await executeIOSSim()
         }

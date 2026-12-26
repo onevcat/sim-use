@@ -10,8 +10,7 @@ struct InputSender {
     /// CoreDevice drops an input that is still on its way when the process ends.
     private static let deliveryTime = Duration.milliseconds(500)
 
-    /// Returns the version of iOS on the device.
-    func send() async throws(DeviceInputFailure) -> String {
+    func send() async throws(DeviceInputFailure) -> DeviceInputReply {
         let udid = request.udid
         let lockState = Task { try await Self.deviceInfo("lockState", udid: udid) }
         let state = StateBox()
@@ -36,12 +35,15 @@ struct InputSender {
 
         // An unplugged device can lose the input, and CoreDevice does not report it.
         async let delivery: Void? = try? Task.sleep(for: Self.deliveryTime)
+        async let processes = try? Self.deviceInfo("processes", udid: udid)
         let after = try? DeviceState.connection(details: await Self.deviceInfo("details", udid: udid))
         await delivery
         guard after == before.connection else {
             throw .outcomeUnknown("The connection to the device changed while the input was sent.")
         }
-        return before.osVersion
+        // Only for an advisory: without it, the input is still good.
+        let servicePID = await processes.flatMap { try? DeviceState.inputServicePID(processes: $0) }
+        return DeviceInputReply(osVersion: before.osVersion, inputServicePID: servicePID)
     }
 
     private func perform(with hid: DeviceHIDCommands) async throws {

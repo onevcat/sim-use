@@ -13,7 +13,7 @@ public enum IOSDeviceInput {
     /// The versions of iOS on which the place of an input was measured.
     static let verifiedVersions: Set<String> = ["26", "27"]
 
-    /// Returns an advisory when the version of iOS was not measured.
+    /// Returns an advisory when the input can be wrong although it was sent.
     public static func send(_ input: DeviceInputRequest.Input, udid: String) async throws -> CommandAdvisory? {
         guard isAppleSilicon else {
             throw IOSDeviceInputError(DeviceInputFailure(
@@ -24,20 +24,33 @@ public enum IOSDeviceInput {
         return try await send(DeviceInputRequest(udid: udid, input: input), helper: helper)
     }
 
-    static func send(_ request: DeviceInputRequest, helper: URL?, timeout: Duration = .seconds(60)) async throws -> CommandAdvisory? {
+    static func send(
+        _ request: DeviceInputRequest, helper: URL?, timeout: Duration = .seconds(60), home: URL = OutlineCache.homeDirectory
+    ) async throws -> CommandAdvisory? {
         guard let helper, FileManager.default.isExecutableFile(atPath: helper.path) else {
             throw IOSDeviceInputError(DeviceInputFailure(
                 .helperMissing, "sim-use-device-input is not beside sim-use.", hint: reinstallHint))
         }
         let json = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
         let result = try await run(helper, arguments: [DeviceInputProtocol.version, "send", json], timeout: timeout)
-        guard let reply = try? JSONDecoder().decode(DeviceInputReply.self, from: result.output) else {
-            // For example, dyld stops the helper when the frameworks of two Xcodes are mixed.
+        let reply = try? JSONDecoder().decode(DeviceInputReply.self, from: result.output)
+        if let failure = reply?.failure { throw IOSDeviceInputError(failure) }
+        // Only a complete confirmation is a success. The helper of another
+        // build can give a different answer, and dyld stops the helper when the
+        // frameworks of two Xcodes are mixed.
+        guard let reply, reply.ok, result.isSuccess, reply.version == DeviceInputProtocol.version,
+              let osVersion = reply.osVersion
+        else {
             throw IOSDeviceInputError(.outcomeUnknown(
-                "sim-use-device-input ended without an answer (\(result.ending)). Run `\(helper.path) \(DeviceInputProtocol.version) check` to test this Mac."))
+                "sim-use-device-input did not confirm the input (\(result.ending)). Run `\(helper.path) \(DeviceInputProtocol.version) check` to test this Mac."))
         }
-        if let failure = reply.failure { throw IOSDeviceInputError(failure) }
-        guard let version = reply.osVersion, !verifiedVersions.contains(version.components(separatedBy: ".")[0]) else { return nil }
+        // The input was sent, so a count that cannot be stored must not fail the command.
+        let use = reply.inputServicePID.flatMap { try? InputServiceUse.record(pid: $0, udid: request.udid, home: home) }
+        return CommandAdvisory.merged([use?.advisory(udid: request.udid), unverifiedVersion(osVersion)].compactMap { $0 })
+    }
+
+    private static func unverifiedVersion(_ version: String) -> CommandAdvisory? {
+        guard !verifiedVersions.contains(version.components(separatedBy: ".")[0]) else { return nil }
         return CommandAdvisory(
             kind: .unverifiedOSVersion,
             message: "Input was not verified on iOS \(version). Check that it arrived at the correct place.")
@@ -56,7 +69,7 @@ public enum IOSDeviceInput {
 
     private static func run(
         _ executable: URL, arguments: [String], timeout: Duration
-    ) async throws -> (output: Data, ending: String) {
+    ) async throws -> (output: Data, isSuccess: Bool, ending: String) {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -73,8 +86,8 @@ public enum IOSDeviceInput {
             DispatchQueue.global().async {
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
-                let kind = process.terminationReason == .uncaughtSignal ? "signal" : "exit code"
-                continuation.resume(returning: (data, "\(kind) \(process.terminationStatus)"))
+                let (isSignal, status) = (process.terminationReason == .uncaughtSignal, process.terminationStatus)
+                continuation.resume(returning: (data, !isSignal && status == 0, "\(isSignal ? "signal" : "exit code") \(status)"))
             }
         }
     }
