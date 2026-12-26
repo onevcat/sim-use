@@ -50,4 +50,20 @@ struct DeviceInputHelperTests {
         #expect(result.exitCode == 64)
         #expect(result.reply.failure?.code == .usage)
     }
+
+    /// No such device exists, so the helper always refuses, but only after it
+    /// accepted the version and the request of sim-use.
+    @Test("sim-use and the helper beside it understand each other", arguments: [
+        "tap -x 10 -y 20", "long-press --point 10,20", "swipe --from 10,20 --to 30,40", "button home",
+    ])
+    func handshake(command: String) async throws {
+        let simUse = try TestHelpers.getSimUsePath()
+        let result = try await CommandRunner.run(
+            "'\(simUse)' \(command) --json --device 00008140-0000000000000000 2>/dev/null", allowFailure: true, timeout: 60)
+        struct Failure: Decodable { let code: String? }
+        let code = try JSONDecoder().decode(Failure.self, from: Data(result.output.utf8)).code
+        #expect(result.exitCode == 1)
+        // The first one is the answer of a Mac that has no suitable CoreDevice.
+        #expect(["unsupported_host", "input_failed", "device_unreadable"].contains(code), "\(result.output)")
+    }
 }
