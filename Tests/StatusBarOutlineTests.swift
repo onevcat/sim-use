@@ -2,7 +2,7 @@
 @testable import SimUse
 import Foundation
 @testable import iOSSimBackend
-import SimUseCore
+@testable import SimUseCore
 import Testing
 
 struct StatusBarOutlineTests {

@@ -1,9 +1,9 @@
 # 056 — Status bar verification
 
 [IOSSimDescribeUICommand](../../../Sources/iOSSimBackend/Verbs/IOSSimDescribeUICommand.swift)
-opts in for full text reads. [OutlineFormatter](../../../Sources/iOSSimBackend/Normalizer/OutlineFormatter.swift)
+opts in for full text reads. [OutlineFormatter](../../../Sources/SimUseCore/IOSOutline/OutlineFormatter.swift)
 has both the original accessibility traits and the final numbers. It applies
-[StatusLine](../../../Sources/iOSSimBackend/Normalizer/StatusLine.swift) when
+[StatusLine](../../../Sources/SimUseCore/IOSOutline/StatusLine.swift) when
 grouping the text into regions. This leaves the original source indices,
 entries, lists and selector cache intact.
 
