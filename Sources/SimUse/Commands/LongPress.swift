@@ -90,7 +90,7 @@ struct LongPress: SimUseExecutableCommand {
                 )
             }
             if let rejection = Tap.physicalFormRejection(
-                alias: alias, targeting: targeting, duration: duration, timing: timing, multiTouch: multiTouch
+                verb: "long-press", alias: alias, targeting: targeting, duration: duration, timing: timing, multiTouch: multiTouch
             ) { throw rejection }
             return try await Tap.tapOnIOSDevice(point, hold: duration, timing: timing, udid: device.resolved)
         case .iOSSim, .none:

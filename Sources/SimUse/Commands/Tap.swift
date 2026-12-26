@@ -285,6 +285,7 @@ struct Tap: SimUseExecutableCommand {
     /// cache or resolver semantics the audit channel cannot provide.
     /// Static and pure so tests pin the whole table without a device.
     static func physicalFormRejection(
+        verb: String = "tap",
         alias: String?,
         targeting: TapTargetingOptions,
         duration: Double?,
@@ -292,55 +293,55 @@ struct Tap: SimUseExecutableCommand {
         multiTouch: MultiTouchOptions,
         expectation: ActionExpectation? = nil
     ) -> TargetCapabilityError? {
-        if targeting.coordinateSpace == .native { return Self.nativeSpaceRejection(verb: "tap") }
+        if targeting.coordinateSpace == .native { return Self.nativeSpaceRejection(verb: verb) }
         if multiTouch.fingers > 1 || multiTouch.x2 != nil || multiTouch.y2 != nil {
             return .physicalIOS(
-                verb: "tap --fingers/--x2/--y2",
-                reason: "a tap there has one finger.",
-                alternative: "Tap one point with `-x`/`-y`."
+                verb: "\(verb) --fingers/--x2/--y2",
+                reason: "an input there has one finger.",
+                alternative: "Give one point with `-x`/`-y`."
             )
         }
         if let duration {
             if !targeting.hasExplicitCoordinates {
                 return .physicalIOS(
-                    verb: "tap --duration with an element",
+                    verb: "\(verb) --duration with an element",
                     reason: "the audit channel's only exposed action is Activate — there is no press-duration control.",
                     alternative: "Give the point: `sim-use long-press -x <x> -y <y>`. Find it in a screenshot: point = pixel / scale."
                 )
             }
-            if let rejection = Self.durationRejection(verb: "tap", duration) { return rejection }
+            if let rejection = Self.durationRejection(verb: verb, duration) { return rejection }
         }
         if targeting.elementValue != nil {
             return .physicalIOS(
-                verb: "tap --value",
+                verb: "\(verb) --value",
                 reason: "the physical-device resolver matches accessibility identifiers and labels only; element values are not surfaced on this channel.",
                 alternative: "Use `#<id>`, --label, or --label-contains (add --element-type to disambiguate)."
             )
         }
         if targeting.labelRegex != nil {
             return .physicalIOS(
-                verb: "tap --label-regex",
+                verb: "\(verb) --label-regex",
                 reason: "regex label matching is not implemented on the physical-device resolver.",
                 alternative: "Use --label for an exact match or --label-contains for a substring."
             )
         }
         if !targeting.frameSpecs.isEmpty {
             return .physicalIOS(
-                verb: "tap --frame",
+                verb: "\(verb) --frame",
                 reason: "frame filters need element geometry, which the accessibility audit channel does not expose.",
                 alternative: "Disambiguate with --element-type or a more specific label instead."
             )
         }
         if timing.waitTimeout > 0 {
             return .physicalIOS(
-                verb: "tap --wait-timeout",
+                verb: "\(verb) --wait-timeout",
                 reason: "element polling would re-read the multi-second device tree on every tick.",
                 alternative: "Re-run the tap after the UI settles (a full tree read costs seconds on this channel)."
             )
         }
         if expectation != nil {
             return .physicalIOS(
-                verb: "tap --expect",
+                verb: "\(verb) --expect",
                 reason: "one read of the device tree takes seconds on this channel, too long to watch for the result of a tap.",
                 alternative: "Run the tap without --expect options, then read the screen with `sim-use ui`."
             )
@@ -348,13 +349,13 @@ struct Tap: SimUseExecutableCommand {
         switch alias.flatMap(OutlineAliasResolver.parse) {
         case .at:
             return .physicalIOS(
-                verb: "tap @N",
+                verb: "\(verb) @N",
                 reason: "element handles expire between processes on this channel, so cached outline aliases cannot be replayed.",
                 alternative: "Use the stable `#<id>` shown in `sim-use ui`, or --label."
             )
         case .list:
             return .physicalIOS(
-                verb: "tap #N / #N@M",
+                verb: "\(verb) #N / #N@M",
                 reason: "list-cell aliases come from the frame-based list detector, and the accessibility audit channel exposes no frames.",
                 alternative: "Use the literal `#<id>` shown in `sim-use ui`, or --label / --label-contains."
             )

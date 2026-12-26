@@ -33,6 +33,7 @@ struct PhysicalDeviceRoutingTests {
             "long-press '#send'",
             "long-press -x 10 -y 10 --duration 5",
             "long-press -x 10 -y 10 --coordinate-space native",
+            "long-press -x 10 -y 10 --fingers 2",
             "multi-touch --x1 1 --y1 1 --x2 2 --y2 2 --x1-end 3 --y1-end 3 --x2-end 4 --y2-end 4",
             "paste hello",
             "record-video",
@@ -51,6 +52,8 @@ struct PhysicalDeviceRoutingTests {
         )
         #expect(result.exitCode != 0, "\(invocation) must not succeed against a physical UDID")
         #expect(result.output.contains("not supported on physical iOS devices"), "\(invocation): \(result.output)")
+        let command = invocation.prefix { $0 != " " }
+        #expect(result.output.contains("`\(command)"), "\(invocation) must name its own command: \(result.output)")
         // Every rejection carries a recovery pointer on the hint channel.
         #expect(result.output.contains("Hint:"), "\(invocation): \(result.output)")
     }
