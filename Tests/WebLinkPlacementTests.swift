@@ -112,22 +112,78 @@ struct WebLinkPlacementTests {
 
     @Test("An enlarged link that fails the old corner check still reaches completion and stays in the list")
     func oldUnknown() async throws {
-        let tree = page(height: 21.042, shift: 22, gap: 8)
-        let rows = try #require(tree.first?["children"] as? [Node])
-        let result = try await RemoteFrameCorrector.recover(
-            in: tree as NSArray, display: display,
-            probe: { point in
-                guard point.x >= 42, point.x < 222, point.y >= 120 else { return nil }
-                let i = Int((point.y - 120) / 29)
-                return rows.indices.contains(i) ? rows[i] : nil
-            }, recovery: { input, hit in
-                for i in 0..<8 { _ = try await hit(CGPoint(x: 110, y: 124 + 29 * i)) }
-                return input
-            })
+        let result = try await unknownPage()
         let out = try #require((result.tree as? [Node])?.first?["children"] as? [Node])
         #expect(!result.hasMovedFrames)
         #expect(out.allSatisfy { $0["frame"] != nil })
         #expect(result.advisory?.message.contains("uncorrected") == true)
+    }
+
+    private func unknownPage(extra: [Node] = []) async throws -> RemoteFrameCorrector.Result {
+        var tree = page(height: 21.042, shift: 22, gap: 8)
+        let rows = try #require(tree.first?["children"] as? [Node])
+        tree[0]["children"] = Array(rows.prefix(8)) + extra
+        return try await RemoteFrameCorrector.recover(
+            in: tree as NSArray, display: display,
+            probe: { point in
+                guard point.x >= 42, point.x < 222, point.y >= 120 else { return nil }
+                let i = Int((point.y - 120) / 29)
+                return (0..<8).contains(i) ? rows[i] : nil
+            }, recovery: { input, hit in
+                for i in 0..<8 { _ = try await hit(CGPoint(x: 110, y: 124 + 29 * i)) }
+                return input
+            })
+    }
+
+    @Test("Web links do not authorize a native button from the same unplaced process")
+    func unplacedButton() async throws {
+        let native: Node = ["type": "Button", "role": "AXButton", "AXLabel": "Next", "pid": Int32(2),
+                            "frame": ["x": 42, "y": 500, "width": 180, "height": 20], "AXFrame": "{{42,500},{180,20}}"]
+        let result = try await unknownPage(extra: [native])
+        let out = try #require((result.tree as? [Node])?.first?["children"] as? [Node])
+        #expect(out.prefix(8).allSatisfy { $0["frame"] != nil })
+        #expect(out.last?["frame"] == nil)
+        #expect(out.last?["AXFrame"] == nil)
+        #expect(result.uncorrectedWeb == [2])
+
+        // Even if the native control was absent from the grid, it must
+        // not acquire a frame through the visible list.
+        let grid = try await unknownPage()
+        let roots = try #require(grid.tree as? [Node])
+        let frame = try #require(CollapsedChildrenRecovery.rect(of: native))
+        let completed = try await WebControlRecovery.complete(
+            roots, display: display, logger: SimUseLogger(),
+            list: { .init(elements: [.init(pid: 2, frame: frame, isText: false)]) },
+            unplaced: grid.unplaced, probe: { _ in native })
+        #expect(completed.added == 0)
+    }
+
+    @Test("The visible list can be the first evidence of uncorrected web positions")
+    func lateLink() async throws {
+        let text: Node = ["role": "AXStaticText", "pid": 2, "traits": ["WebContent"],
+                          "frame": ["x": 42, "y": 100, "width": 180, "height": 21]]
+        let rows = try #require(page(height: 21.042).first?["children"] as? [Node])
+        let frame = try #require(CollapsedChildrenRecovery.rect(of: rows[0]))
+        let completed = try await WebControlRecovery.complete(
+            [["pid": 1, "children": [text]]], display: display, logger: SimUseLogger(),
+            list: { .init(elements: [.init(pid: 2, frame: frame, isText: false)]) }, probe: { _ in rows[0] })
+        #expect(completed.added == 1)
+        #expect(completed.uncorrectedWeb == [2])
+        #expect(completed.advisory?.kind == .webPositionsUncorrected)
+    }
+
+    @Test("Rounding after a verified transform is not a new scale signal")
+    func lateCorrectedLink() async throws {
+        let rows = try #require(page(height: 21.021484375).first?["children"] as? [Node])
+        let frame = try #require(CollapsedChildrenRecovery.rect(of: rows[1]))
+        let transform = WebLinkPlacement.Transform(pid: 2, offset: 16)
+        let completed = try await WebControlRecovery.complete(
+            [["pid": 1, "children": [transform.apply(rows[0])]]], display: display, logger: SimUseLogger(),
+            list: { .init(elements: [.init(pid: 2, frame: frame, isText: false)]) },
+            unplaced: [2], transform: transform, probe: { _ in rows[1] })
+        #expect(completed.added == 1)
+        #expect(completed.uncorrectedWeb.isEmpty)
+        #expect(completed.advisory == nil)
     }
 
     @Test("A link missing from the grid needs a hit in corrected coordinates")

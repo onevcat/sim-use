@@ -46,6 +46,7 @@ final class RemoteFrameCorrector {
         var hasMovedFrames = false
         var uncorrectedWeb: Set<Int> = []
         var webTransform: WebLinkPlacement.Transform?
+        var unplaced: Set<Int> = []
     }
 
     static let unknownPlaceAdvisory = CommandAdvisory(
@@ -68,6 +69,7 @@ final class RemoteFrameCorrector {
     private var samples: [Int: [Sample]] = [:]
     private var scenes: [Int: Scene] = [:]
     private var unplaced: Set<Int> = []
+    private var placedWeb: Set<Int> = []
     private var verifiedEditor: Sample?
     private var foundOffset: Set<Int> = []
     /// A page can scroll without end, so the content is read again only once.
@@ -114,7 +116,9 @@ final class RemoteFrameCorrector {
         let web = try await WebLinkPlacement.place(
             original, display: corrector.interface, excluding: corrector.foundOffset,
             probe: checkWeb && corrector.canReadAgain ? probe : nil)
-        corrector.unplaced.subtract(web.scaled)
+        // A web boundary or a live web check says nothing about native
+        // controls that happen to share the same process.
+        corrector.placedWeb = web.scaled
         let roots = web.roots
         let placed = Result(tree: roots as NSArray, advisory: web.pending.isEmpty ? nil : WebLinkPlacement.warning,
                             hasMovedFrames: moved, uncorrectedWeb: web.pending, webTransform: web.transform)
@@ -124,9 +128,11 @@ final class RemoteFrameCorrector {
         }
         let tree = roots.map(corrector.withoutUnknownFrames) as NSArray
         guard roots.contains(where: corrector.losesUsefulFrame) else {
-            return Result(tree: tree, advisory: placed.advisory, hasMovedFrames: moved, uncorrectedWeb: web.pending, webTransform: web.transform)
+            return Result(tree: tree, advisory: placed.advisory, hasMovedFrames: moved,
+                          uncorrectedWeb: web.pending, webTransform: web.transform, unplaced: corrector.unplaced)
         }
-        return Result(tree: tree, advisory: unknownPlaceAdvisory, hasMovedFrames: true, uncorrectedWeb: web.pending)
+        return Result(tree: tree, advisory: unknownPlaceAdvisory, hasMovedFrames: true,
+                      uncorrectedWeb: web.pending, unplaced: corrector.unplaced)
     }
 
     /// Corrects the result of one hit-test at `point`.
@@ -581,6 +587,7 @@ final class RemoteFrameCorrector {
 
     private func isUnplaced(_ node: [String: Any]) -> Bool {
         guard let pid = Self.pid(of: node), unplaced.contains(pid) else { return false }
+        if placedWeb.contains(pid), WebControlRecovery.isWebContent(node) { return false }
         return verifiedEditor.map { Self.matchesEditor($0.hit, node) } != true
     }
 

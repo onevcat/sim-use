@@ -13,7 +13,7 @@ struct WebTargetCheck {
         var hint: String? { "Run `sim-use screenshot --device <UDID> --json`. Use `tap --point` only if data.matchesUI is true and you can see the target." }
     }
 
-    func point(for target: AccessibilityElement) async throws -> CGPoint? {
+    func point(for target: AccessibilityElement, query: AccessibilityQuery? = nil) async throws -> CGPoint? {
         guard let pid = target.pid, pids.contains(pid), target.traits?.contains("WebContent") == true else { return nil }
         guard let frame = target.frame, let role = target.type, !target.displayName.isEmpty || target.normalizedUniqueId != nil,
               frame.height >= 6, frame.width > 0 else { throw Failure() }
@@ -29,7 +29,9 @@ struct WebTargetCheck {
                   let rect = CollapsedChildrenRecovery.rect(of: node) else { return false }
             let label = (node["AXLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let id = (node["AXUniqueId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = (node["AXValue"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = node["AXValue"] as? String ?? (node["AXValue"] as? NSNumber)?.stringValue
+            let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if case .value = query, value != target.normalizedValue { return false }
             let name = label?.isEmpty == false ? label : value
             return (name ?? "") == target.displayName && id == target.normalizedUniqueId
                 && rect == CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)

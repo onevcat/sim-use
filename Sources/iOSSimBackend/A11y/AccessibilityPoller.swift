@@ -183,7 +183,7 @@ public struct AccessibilityPoller {
             do {
                 let found = try target(in: screen.roots)
                 if let place = offScreen(found, in: screen) { throw ElementResolutionError.offScreen(query, place) }
-                if let element = found.webElement, let point = try await screen.webCheck?.point(for: element) {
+                if let element = found.webElement, let point = try await screen.webCheck?.point(for: element, query: query) {
                     var verified = AccessibilityTargetResolver.ResolvedTarget(
                         x: point.x, y: point.y, advisory: found.advisory, frame: found.frame)
                     verified.sideToolbar = found.sideToolbar

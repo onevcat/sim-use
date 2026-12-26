@@ -392,11 +392,13 @@ public struct AccessibilityFetcher {
 
         var tree = recovered.tree
         var webAdvisory: CommandAdvisory?
+        var uncorrectedWeb = recovered.uncorrectedWeb
         if maxProbes > 0, !recovered.hasMovedFrames, let roots = tree as? [[String: Any]], let display = rawDisplayFrame(in: roots) {
             let completed = try await WebControlRecovery.complete(
                 roots, display: display, logger: logger,
                 list: { try await visibleWebElements(of: target, appPid: (roots[0]["pid"] as? NSNumber)?.intValue) },
-                transform: recovered.webTransform, probe: recoveryProbe)
+                unplaced: recovered.unplaced, transform: recovered.webTransform, probe: recoveryProbe)
+            uncorrectedWeb.formUnion(completed.uncorrectedWeb)
             tree = completed.roots as NSArray
             webAdvisory = completed.advisory
             perf.note("web controls listed=\(completed.listed) added=\(completed.added)")
@@ -450,9 +452,9 @@ public struct AccessibilityFetcher {
             data: data, calibration: calibration, advisory: advisory, routing: routing,
             displayTag: displayTag, deepRead: deepReport, leftOut: leftOut, hiddenBelow: hiddenBelow
         )
-        if !recovered.uncorrectedWeb.isEmpty {
+        if !uncorrectedWeb.isEmpty {
             let bounds = interfaceSize.map { CGRect(origin: .zero, size: $0) } ?? rawDisplayFrame(in: rawRoots(of: info))
-            answer.webCheck = WebTargetCheck(pids: recovered.uncorrectedWeb, display: bounds ?? .zero, probe: recoveryProbe)
+            answer.webCheck = WebTargetCheck(pids: uncorrectedWeb, display: bounds ?? .zero, probe: recoveryProbe)
         }
         return answer
     }
