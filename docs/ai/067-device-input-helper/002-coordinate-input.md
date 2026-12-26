@@ -46,10 +46,15 @@ read. A refusal sends nothing. Each has its own `code`:
   result is `outcome_unknown`.
 - The helper stays for 0.5 s after an input. CoreDevice drops an input that is
   still on its way when the process ends.
-- The first event of a connection arrives 0.14 s to 0.18 s later than the ones
-  after it. A press or a swipe is thus shorter on the device than it was sent:
-  0.62 s for 0.8 s, and 0.13 s for a swipe of 0.3 s. The helper adds 0.15 s to
-  the pause after the first event.
+- The device needs 0.14 s to 0.22 s to open its input channel after CoreDevice
+  reports that it is ready. It collects the events that come before that and
+  handles them together: a swipe of 0.3 s took 0.13 s, and a press of 0.8 s took
+  0.62 s. There is no signal for the end of this time, so the patch waits 0.4 s
+  before the first event.
+- idb started each pause when the event before it was sent, so the delays added
+  up: a swipe of 0.6 s took 0.90 s. The patch counts from the planned time.
+- The patch raises the time limit of idb for one operation from 10 s to 12 s.
+  With the wait of 0.4 s, an input of almost 5 s did not fit any more.
 - Only iOS 26 and 27 were measured. On other versions the command works and
   gives the advisory `unverified_os_version`.
 
@@ -59,20 +64,54 @@ Median of 12 taps on an iPad Pro 11 (iPadOS 26.7.4, cable, debug build):
 
 | Part | Seconds |
 | --- | --- |
-| Start sim-use and the helper, load CoreDevice | 0.17 |
-| Read and check the state of the device | 0.31 |
-| Connect, and send the touch (0.05 s long) | 0.59 |
-| Wait for the delivery, and check the connection | 0.52 |
-| **Total** | **1.60** |
+| Start sim-use and the helper, load CoreDevice | 0.12 |
+| Read and check the state of the device | 0.29 |
+| Connect (0.4 s of it is the wait), and send the touch (0.05 s long) | 0.86 |
+| Wait for the delivery, and check the connection | 0.53 |
+| **Total** | **1.81** |
 
 Each command connects again, so taps in sequence have the same time. A
 connection that stays open is the correction. It belongs to the daemon and is
 not part of this change.
 
+## Limit: the input service of the device gets slower with each connection
+
+`dtuhidd` on the device does not recover fully when a client goes away. This is
+the result of one tap for each connection, on a service that was just started:
+
+| Connections | Moves that arrive from a swipe of 1.0 s (34 sent) | Largest gap | Taps of 0.05 s |
+| --- | --- | --- | --- |
+| 0 to 130 | 33 to 34 | 52 to 62 ms | all arrive |
+| about 200 | 31 to 32 | 91 to 93 ms | all arrive |
+| about 260 | 26 | 145 to 202 ms | all arrive |
+| about 390 | 19 | 167 ms | all arrive |
+| about 455 | 16 | 166 ms | **0 of 5 arrive** |
+
+- From about 250 connections, some commands end with `outcome_unknown`. The taps
+  that get lost at the end are **reported as sent**.
+- A test program without the wait of 0.4 s lost all taps from 240 connections.
+- The number of connections counts, not the number of inputs: 480 taps over 12
+  connections changed nothing.
+- It is not the end of the helper: a helper that closes its connection and stays
+  for 1.5 s more gives the same result.
+- A restart of the service repairs it at once. The service starts again with the
+  next input:
+
+  ```bash
+  xcrun devicectl device info processes --device $UDID | grep dtuhidd
+  xcrun devicectl device process signal --signal SIGKILL --pid <pid> --device $UDID
+  ```
+
+sim-use does not restart the service, because another client, such as Device
+Hub, can use it at that time. The device test script does it before a run. A
+connection that stays open, as in the section above, should also keep normal use
+below this limit. That is not measured yet.
+
 ## Tests
 
-`make e2e-device` builds, signs and installs the Playground, runs
-`IOSDeviceInputE2ETests`, removes the Playground and restores the orientation.
+`make e2e-device` builds, signs and installs the Playground, restarts
+`dtuhidd`, runs `IOSDeviceInputE2ETests`, removes the Playground and restores
+the orientation.
 The Playground scene `baseline-touch-record` records the touches that UIKit
 receives. The tests compare these with the points that were sent, and never
 trust sim-use for the result. They cover the four orientations of an iPad, the

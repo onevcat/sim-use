@@ -161,12 +161,25 @@ build() {
     APP="$derived/Build/Products/Debug-iphoneos/SimUsePlayground.app"
 }
 
+# Its input service gets slower with each connection, and loses taps after some
+# hundreds of them. It starts again with the next input.
+restart_input_service() {
+    xcrun devicectl device info processes --device "$DEVICE_UDID" --timeout 20 --quiet --json-output "$WORK/processes.json" >/dev/null
+    local pid
+    for pid in $(query "$WORK/processes.json" '" ".join(str(p["processIdentifier"]) for p in r["runningProcesses"] if p.get("executable", "").endswith("/dtuhidd"))'); do
+        xcrun devicectl device process signal --signal SIGKILL --pid "$pid" --device "$DEVICE_UDID" --timeout 20 --quiet >/dev/null 2>&1 \
+            || print_warning "Could not restart the input service of the device."
+    done
+}
+
 for tool in swift xcodebuild xcodegen python3; do
     command -v "$tool" >/dev/null || { print_error "$tool not found."; exit 1; }
 done
 find_device
 find_team
 build
+
+restart_input_service
 
 print_info "Installing the Playground..."
 INSTALLED=1

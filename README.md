@@ -905,7 +905,14 @@ These work in every app and on the Home Screen. They need:
 
 Coordinates are **points** of the screen in its present orientation, with the origin at the top left. A screenshot of a physical device has pixels, so **divide its coordinates by the scale of the screen**: 2 on an iPad, 3 on most iPhones. For example, pixel (1200, 900) of an iPhone screenshot is point (400, 300). A point outside the screen is refused, and the hint has the scale.
 
-A tap takes about 1.5 s, because each command connects to the device again. An input must be shorter than 5 s. The position was measured on iOS 26 and 27; on other versions the command works but gives a warning.
+A tap takes about 2 s, because each command connects to the device again. An input must be shorter than 5 s. The position was measured on iOS 26 and 27; on other versions the command works but gives a warning.
+
+After some hundreds of these commands, the input service of the device becomes slow, and short taps can get lost although the command succeeds (measured on an iPad: after about 450). Restart the service, which starts again with the next input:
+
+```bash
+xcrun devicectl device info processes --device $UDID | grep dtuhidd     # shows the pid
+xcrun devicectl device process signal --signal SIGKILL --pid <pid> --device $UDID
+```
 
 A command that cannot send its input safely sends nothing and fails. With `--json`, `code` has the reason:
 

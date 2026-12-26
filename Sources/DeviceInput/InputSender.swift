@@ -10,15 +10,6 @@ struct InputSender {
     /// CoreDevice drops an input that is still on its way when the process ends.
     private static let deliveryTime = Duration.milliseconds(500)
 
-    /// The first event of a connection arrives this much later than the ones
-    /// after it (0.18 s on an iPad Pro 11, 0.14 s on an iPhone 15 Pro Max).
-    /// Without a correction, a press of 0.5 s is too short to be a long press,
-    /// and a swipe of 0.3 s takes 0.13 s.
-    private static let firstEventLag = 0.15
-
-    /// idb takes only a shorter input.
-    private static let longestInput = 4.99
-
     /// Returns the version of iOS on the device.
     func send() async throws(DeviceInputFailure) -> String {
         let udid = request.udid
@@ -56,33 +47,17 @@ struct InputSender {
     private func perform(with hid: DeviceHIDCommands) async throws {
         switch request.input {
         case .tap(let point, let hold):
-            let duration = hold.map { min($0 + Self.firstEventLag, Self.longestInput) } ?? 0.05
             try await hid.touch(DeviceHIDTouchSequence([
-                .down(x: point.x, y: point.y), .delay(duration), .up(x: point.x, y: point.y),
+                .down(x: point.x, y: point.y), .delay(hold ?? 0.05), .up(x: point.x, y: point.y),
             ]))
         case .swipe(let start, let end, let duration, let delta):
-            try await hid.touch(Self.swipe(from: start, to: end, duration: duration, delta: delta))
+            // idb accepts 256 events: at most 125 steps of two events each.
+            let distance = hypot(end.x - start.x, end.y - start.y)
+            try await hid.touch(.swipe(
+                start.x, yStart: start.y, xEnd: end.x, yEnd: end.y, delta: max(delta, distance / 125), duration: duration))
         case .home:
             try await hid.button(.home)
         }
-    }
-
-    /// The recipe of `DeviceHIDTouchSequence.swipe`, with a longer first pause.
-    private static func swipe(
-        from start: DevicePoint, to end: DevicePoint, duration: Double, delta: Double
-    ) throws -> DeviceHIDTouchSequence {
-        let distance = hypot(end.x - start.x, end.y - start.y)
-        // idb accepts 256 events, and each step is two of them.
-        let steps = max(1, min(125, Int(distance / (delta > 0 ? delta : 10))))
-        let pause = duration / Double(steps + 2)
-        let lag = min(firstEventLag, max(0, longestInput - duration))
-        var events: [DeviceHIDTouchEvent] = [.down(x: start.x, y: start.y), .delay(pause + lag)]
-        // The end comes twice, so that the finger rests before it lifts.
-        for step in Array(1...steps) + [steps] {
-            let part = Double(step) / Double(steps)
-            events += [.move(x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part), .delay(pause)]
-        }
-        return try DeviceHIDTouchSequence(events + [.up(x: end.x, y: end.y)])
     }
 
     private actor StateBox {

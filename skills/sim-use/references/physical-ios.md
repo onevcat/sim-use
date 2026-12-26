@@ -34,9 +34,10 @@ sim-use button home --device <UDID>
 Use it when the app is not development-signed, or when `ui` does not list the element. It needs a Mac with Apple silicon, Xcode 27.1 or later (started once, not necessarily selected), a cable, and an unlocked device.
 
 - **Points, not pixels.** A screenshot of a physical device has pixels. Divide its coordinates by the scale of the screen: 2 on an iPad, 3 on most iPhones. Pixel (1200, 900) on an iPhone is `--point 400,300`. Use the size of the original PNG, not that of a smaller preview.
-- **Look after each input.** Take a new screenshot. A tap takes about 1.5 s.
+- **Look after each input.** Take a new screenshot. A tap takes about 2 s.
 - **A refusal sends nothing.** With `--json`, `code` has the reason. `device_locked` and `device_not_wired` need a person: tell the user. `stale_orientation` (iPad): ask the user to turn it by 90 degrees and back. `point_off_screen`: you probably gave pixels. `unsupported_host`: this Mac cannot do it; do not retry.
 - **`outcome_unknown` is different:** the input was possibly sent. Take a screenshot before you send it again.
+- **Taps that succeed but do nothing:** after some hundreds of inputs, the input service of the device loses short taps. Find its pid with `xcrun devicectl device info processes --device <UDID> | grep dtuhidd`, stop it with `xcrun devicectl device process signal --signal SIGKILL --pid <pid> --device <UDID>`, and send the input again. The service starts again by itself.
 
 Rules for this experimental surface:
 

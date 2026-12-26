@@ -1,5 +1,5 @@
 diff --git a/FBDeviceHID/DeviceHIDCommands.swift b/FBDeviceHID/DeviceHIDCommands.swift
-index 0c84bd90f..303ffaa02 100644
+index 0c84bd90f..2978d22c5 100644
 --- a/FBDeviceHID/DeviceHIDCommands.swift
 +++ b/FBDeviceHID/DeviceHIDCommands.swift
 @@ -14,6 +14,7 @@ internal import IDBConcurrency
@@ -70,6 +70,15 @@ index 0c84bd90f..303ffaa02 100644
    }
  
    private func retire(_ id: UUID) {
+@@ -299,6 +309,8 @@ public final class DeviceHIDCommands: Sendable {
+       let operation = DeviceHIDOperation(
+         transport: transport,
+         input: prepared,
++        // An input of almost 5 s, the 5 s that are reserved, and the connection.
++        operationSeconds: 12,
+         retired: { [state, admissionKey] in Self.retire(id, key: admissionKey, state: state, nativeRetired: true) },
+         quarantine: { [state, admissionKey] in Self.quarantine(key: admissionKey, state: state) })
+       try withExtendedLifetime(operation) {
 diff --git a/FBDeviceHID/DeviceHIDDisplaySnapshot.swift b/FBDeviceHID/DeviceHIDDisplaySnapshot.swift
 index da4309f0d..11423abbe 100644
 --- a/FBDeviceHID/DeviceHIDDisplaySnapshot.swift
@@ -94,6 +103,31 @@ index da4309f0d..11423abbe 100644
        scale > 0, (width / scale).isFinite, (height / scale).isFinite,
        width / scale >= 1, height / scale >= 1, display.nativeSize == display.bounds.size
      else { throw DeviceHIDError.preparationFailed("Expected matching pixel bounds/native size and a positive point scale") }
+diff --git a/FBDeviceHID/DeviceHIDOperation.swift b/FBDeviceHID/DeviceHIDOperation.swift
+index af33bdce7..e2df728d8 100644
+--- a/FBDeviceHID/DeviceHIDOperation.swift
++++ b/FBDeviceHID/DeviceHIDOperation.swift
+@@ -962,7 +962,9 @@ final class DeviceHIDOperation: Sendable {
+           state.holdUntil = self.clock().advanced(by: .seconds(hold))
+         case .position:
+           if !state.live { state.positionIndex += 1 }
+-          state.holdUntil = self.clock().advanced(by: .seconds(hold))
++          // From the planned time, not from now: each timer fires late, and
++          // many short steps would make a swipe too slow.
++          state.holdUntil = (state.holdUntil ?? self.clock()).advanced(by: .seconds(hold))
+         case .end:
+           state.endReturned = true
+           state.endSucceeded = summary == nil
+@@ -987,7 +989,8 @@ final class DeviceHIDOperation: Sendable {
+     if changes.0 { operationTimer.cancel() }
+     if let (continuation, result) = reply { continuation.resume(with: result) }
+     if hold > 0 {
+-      cleanupQueue.asyncAfter(deadline: .now() + hold) { [weak self] in self?.advance() }
++      let wait = state.sync { $0.holdUntil.map { self.clock().duration(to: $0) / .seconds(1) } } ?? hold
++      cleanupQueue.asyncAfter(deadline: .now() + max(0, wait)) { [weak self] in self?.advance() }
+     }
+     advance()
+   }
 diff --git a/FBDeviceHID/DeviceHIDPreparation.swift b/FBDeviceHID/DeviceHIDPreparation.swift
 index a4b5b17ad..8c3183c8b 100644
 --- a/FBDeviceHID/DeviceHIDPreparation.swift
@@ -209,3 +243,18 @@ index 6694335d6..8b55827ec 100644
      #if arch(arm64)
      let arm64 = true
      #else
+diff --git a/FBDeviceHID/DeviceHIDTransport.swift b/FBDeviceHID/DeviceHIDTransport.swift
+index 40d51e13b..655c5c6d8 100644
+--- a/FBDeviceHID/DeviceHIDTransport.swift
++++ b/FBDeviceHID/DeviceHIDTransport.swift
+@@ -149,6 +149,10 @@ final class DeviceHIDTransport: Sendable {
+                 }
+               }
+             }
++            // The device needs about 0.2 s to open the channel, and does not
++            // tell when it is ready. Until then it collects the events: a
++            // press becomes shorter, and a short tap gets lost.
++            try await Task.sleep(nanoseconds: 400_000_000)
+             completion(.success(()))
+           } catch { completion(.failure(error)) }
+         }
