@@ -51,7 +51,7 @@ enum WebLinkPlacement {
         }
 
         var needsCheck: Bool {
-            WebLinkPlacement.needsCheck(isLink: role == "AXLink", width: frame.width, height: frame.height)
+            WebLinkPlacement.needsCheck(isLink: role == "AXLink", x: frame.minX, width: frame.width, height: frame.height)
         }
 
         func same(as other: Item) -> Bool {
@@ -79,8 +79,24 @@ enum WebLinkPlacement {
     // A page with no links can simply be zoomed. For example, the file
     // upload button in Safari has a fractional width and height before
     // any scroll. Without a link, require a vertical-only signal.
-    nonisolated static func needsCheck(isLink: Bool, width: CGFloat, height: CGFloat) -> Bool {
-        height != height.rounded() && (isLink || width == width.rounded())
+    nonisolated static func needsCheck(isLink: Bool, x: CGFloat, width: CGFloat, height: CGFloat) -> Bool {
+        guard height != height.rounded() else { return false }
+        if width == width.rounded() { return true }
+        guard isLink else { return false }
+
+        // WebKit maps integer content bounds through a 1000-point reference
+        // on each axis. A desktop layout can have the same rounded zoom on
+        // both axes. Check the horizontal origin as well as both dimensions:
+        // a fractional width alone does not rule out an extra vertical scale.
+        func units(_ length: CGFloat) -> Int? {
+            Int(exactly: (abs(length) * 1000).rounded())
+        }
+        func gcd(_ a: Int, _ b: Int) -> Int {
+            b == 0 ? a : gcd(b, a % b)
+        }
+        guard let left = units(x), let w = units(width), let h = units(height) else { return true }
+        // Do not accept a coincidental common step below 10% page zoom.
+        return gcd(gcd(left, w), h) < 100
     }
 
     static func risks(in roots: [Node]) -> Set<Int> {

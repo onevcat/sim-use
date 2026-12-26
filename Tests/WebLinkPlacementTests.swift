@@ -257,6 +257,41 @@ struct WebLinkPlacementTests {
         #expect(abs(row.midY - 340.5) < 1.5)
     }
 
+    @Test("An unscrolled desktop page uses the same zoom on both axes")
+    func desktopLinks() async throws {
+        let links: [Node] = [
+            ["role": "AXLink", "pid": 2, "traits": ["WebContent"], "AXLabel": "First link",
+             "frame": ["x": 3.288, "y": 113.1, "width": 34.524002, "height": 11.097]],
+            ["role": "AXLink", "pid": 2, "traits": ["WebContent"], "AXLabel": "Second link",
+             "frame": ["x": 55.896004, "y": 113.1, "width": 45.209999, "height": 11.097]],
+        ]
+        let result = try await RemoteFrameCorrector.recover(
+            in: links as NSArray, display: display, probe: { _ in Issue.record("Unexpected probe"); return nil },
+            recovery: { tree, _ in tree })
+        #expect(result.advisory == nil)
+        #expect(result.uncorrectedWeb.isEmpty)
+        #expect(WebLinkPlacement.risks(in: links).isEmpty)
+        var changed = links[0]
+        changed["frame"] = ["x": 3.288, "y": 113.1, "width": 34.524002, "height": 11.124]
+        #expect(WebLinkPlacement.risks(in: [changed]) == [2])
+    }
+
+    @Test("A matching point on a uniformly zoomed link needs no full read")
+    func desktopPoint() async throws {
+        let json = #"[{"type":"Application","pid":999999,"frame":{"x":0,"y":0,"width":402,"height":874},"children":[{"type":"Link","role":"AXLink","AXLabel":"First link","pid":2,"traits":["WebContent"],"frame":{"x":3.288,"y":112.964,"width":34.524002,"height":11.097}}]}]"#
+        let result = AccessibilityFetcher.FetchResult(data: Data(json.utf8), calibration: nil)
+        let device = "00000000-0000-0000-0000-000000000000"
+        let (outline, app, pid) = IOSSimDescribeUICommand.render(result, udid: device)
+        let cached = OutlineCache.makePayload(outline: outline, udid: device, appPackage: app, processID: pid)
+        let entry = try #require(cached.entries.first { $0.label == "First link" })
+        var reads: [Bool] = []
+        _ = try await IOSSimTapCommand.verifiedTarget(entry, cached: cached, touch: .center) { point in
+            reads.append(point != nil)
+            return result
+        }
+        #expect(reads == [true])
+    }
+
     @Test("A zoomed file input without links does not imply vertical drift")
     func zoomedFileInput() async throws {
         let web: [Node] = [

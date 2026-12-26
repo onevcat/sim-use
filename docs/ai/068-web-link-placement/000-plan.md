@@ -58,10 +58,22 @@ takes precedence over a page correction.
 Use fractional link heights as a warning, not as proof of an offset. A
 non-link with both dimensions fractional is not enough by itself. Safari
 reports a 384.696 by 8.631 file input on a zoomed page before a scroll.
-Keep native nodes, integer controls and
-recognized scene translations on their existing paths. When at least
-three link rows of one process have fractional heights and a scene offset
-was not found, keep their frames even if the original corner check failed.
+
+For a link with a fractional width, check whether its horizontal origin,
+width and height share a plausible zoom. WebKit maps integer bounds
+through a 1000-point reference. Round each measurement to thousandths
+and find their greatest common divisor. A common step below 100 is too
+small to explain the frame by uniform zoom alone. This lower bound uses
+[WebKit's limit for viewport arguments](https://github.com/WebKit/WebKit/blob/007b79b9c1fe687c589d9d7cb47eff51a6b812ee/Source/WebCore/dom/ViewportArguments.cpp#L66-L69),
+not the zoom of a specific page. This is evidence of compatible units,
+not a measurement of the real page scale. For example, 3.288, 34.524
+and 11.097 all fit 0.411. A height of 11.124 on the same link does not.
+Apply the same test to a single point hit and to links from the visible list.
+
+Keep native nodes, integer controls and recognized scene translations
+on their existing paths. When at least three link rows of one process
+show a vertical scale error and no scene offset was found, keep their
+frames even if the original corner check failed.
 This also lets the visible-element lookup run. An uncorrected frame can
 identify an element but cannot authorize input.
 
