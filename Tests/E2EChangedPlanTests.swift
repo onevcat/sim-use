@@ -34,6 +34,11 @@ struct E2EChangedPlanTests {
             android: "AndroidDescribeUITests AndroidSwipeScrollTests AndroidTapTests AndroidTypeTests"
         ),
         (
+            files: "Sources/SimUseCore/IOSOutline/OutlineFormatter.swift",
+            ios: "DescribeUITests GestureTests/scroll SideBarOutlineTests TapTests TypeTests",
+            android: "nothing to run"
+        ),
+        (
             files: "Sources/SimUse/Commands/LongPress.swift",
             ios: "BatchTests TouchTests",
             android: "AndroidTapTests"

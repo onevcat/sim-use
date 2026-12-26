@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
-import SimUseCore
 
 /// Detects a vertical bar of system chrome along one side of the app —
 /// what an iOS 27.1 SDK app shows on the iPhone Duo cover display, and on

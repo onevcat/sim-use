@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import SimUseCore
 
 /// A text-only projection. The clock can sort into a side region while
 /// signal and battery sort into Top, with app controls between them.

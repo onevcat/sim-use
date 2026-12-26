@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
-import SimUseCore
 
 /// Detects list-like clusters in an accessibility tree.
 ///

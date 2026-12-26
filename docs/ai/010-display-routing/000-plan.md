@@ -265,12 +265,12 @@ After the send, the verb polls the topology. The signal is the display
 
 ### Outline layout
 
-`OutlineFormatter` (`Sources/iOSSimBackend/Normalizer/OutlineFormatter.swift`)
+`OutlineFormatter` (`Sources/SimUseCore/IOSOutline/OutlineFormatter.swift`)
 takes the screen size from the AX root frame and assigns `Top` / `Content` /
 `Bottom` by `yBandInset = 120`. Two changes:
 
 1. **Screen size:** on a non-main routing display, use the routing geometry `pointSize` (the scene size for a session), not the AX root frame (669x951 vs the real 951x669).
-2. **Side rail:** add `Trailing` and `Leading` regions. They are **evidence-gated** (`Sources/iOSSimBackend/Normalizer/OutlineSideBars.swift`): an anchor (`BackButton` identifier, or a tab role `RadioButton`/`Tab`) in a 120 pt edge strip, at least two elements of its column stacked vertically, and the app's wide content clear of the bar's inner edge. The S4 evidence (E40) showed that the first idea — an anchor outside the top band — fails: in cover landscape-left the back button is in the top band. The bar's entries are listed after the bands. Without the evidence the output does not change.
+2. **Side rail:** add `Trailing` and `Leading` regions. They are **evidence-gated** (`Sources/SimUseCore/IOSOutline/OutlineSideBars.swift`): an anchor (`BackButton` identifier, or a tab role `RadioButton`/`Tab`) in a 120 pt edge strip, at least two elements of its column stacked vertically, and the app's wide content clear of the bar's inner edge. The S4 evidence (E40) showed that the first idea — an anchor outside the top band — fails: in cover landscape-left the back button is in the top band. The bar's entries are listed after the bands. Without the evidence the output does not change.
 
 The iOS host AX gives no stable navigation-bar role. On the cover display the
 navigation bar is `AXGroup` with a localized role description (`导航栏`), so

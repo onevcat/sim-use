@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
-import SimUseCore
 
 /// Renders an accessibility tree into the human-readable outline format
 /// defined in `DESCRIBE_UI_OUTLINE.md`.
@@ -90,7 +89,7 @@ public enum OutlineFormatter {
                displayTag: displayTag, screenSize: screenSize, note: note, compactStatusBar: false)
     }
 
-    static func render(
+    package static func render(
         tree: [AccessibilityElement],
         foregroundBundleId: String? = nil,
         orientationTag: String? = nil,
@@ -286,7 +285,7 @@ public enum OutlineFormatter {
     /// root (e.g. `describe-ui --point` returns the single hit
     /// element), use a zero screen so the renderer keeps every node
     /// and falls back to the neutral `Content` region.
-    static func screenFrame(
+    package static func screenFrame(
         of tree: [AccessibilityElement], screenSize: (width: Double, height: Double)? = nil
     ) -> Outline.Frame {
         guard let root = pickRoot(tree), root.type == "Application",
@@ -366,7 +365,7 @@ public enum OutlineFormatter {
 
     /// The rounded frame of an element that the outline shows, or nil for an
     /// element with no usable frame or one fully outside `screen`.
-    static func shownFrame(of element: AccessibilityElement, inside screen: Outline.Frame) -> Outline.Frame? {
+    package static func shownFrame(of element: AccessibilityElement, inside screen: Outline.Frame) -> Outline.Frame? {
         guard let frame = element.frame else { return nil }
         guard frame.width > 0, frame.height > 0 else { return nil }
 
