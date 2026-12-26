@@ -201,19 +201,19 @@ struct IOSDeviceManualE2ETests {
     }
 
     /// Reads the connection and sends nothing. Fails when the device cannot be reached.
-    private func isWired() async throws -> Bool {
+    private func transport() async throws -> String {
         let output = try await E2E.devicectl("device info details --json-output -")
-        return try DeviceState.connection(details: Data(output.utf8)).transport == "wired"
+        return try DeviceState.connection(details: Data(output.utf8)).transport
     }
 
     @Test("a device without a cable is refused")
     func unplugged() async throws {
         try await E2E.launch()
         ask("Unplug the cable, and do not lock the device. It must be on the same Wi-Fi network as this Mac.")
-        try await E2E.waitUntil("the device is connected by Wi-Fi", timeout: 60) { try await !isWired() }
+        try await E2E.waitUntil("the device is connected by Wi-Fi", timeout: 60) { try await transport() == "localNetwork" }
         #expect(try await E2E.refusal("tap -x 200 -y 400").code == "device_not_wired")
         ask("Connect the cable again.")
-        try await E2E.waitUntil("the device is connected by cable", timeout: 60) { try await isWired() }
+        try await E2E.waitUntil("the device is connected by cable", timeout: 60) { try await transport() == "wired" }
         #expect(try await E2E.touches().isEmpty)
         try await E2E.run("tap -x 200 -y 400")
         let down = try #require(try await E2E.touches().first { $0.phase == "down" })

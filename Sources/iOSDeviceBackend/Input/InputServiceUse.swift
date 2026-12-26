@@ -30,9 +30,9 @@ struct InputServiceUse: Codable, Equatable {
     func advisory(udid: String) -> CommandAdvisory? {
         guard count >= Self.advisoryCount else { return nil }
         return CommandAdvisory(kind: .inputServiceWorn, message: """
-        sim-use sent \(count) inputs to the present input service of the device. It gets slower with each one, and later loses short taps although the command succeeds. Restart it:
+        sim-use sent \(count) inputs to the present input service of the device. It gets slower with each one, and later loses short taps although the command succeeds. A restart repairs it, but interrupts other programs that use it, such as Device Hub:
         xcrun devicectl device process signal --signal SIGKILL --pid \(pid) --device \(udid)
-        It starts again with the next input. This interrupts other programs that use it, such as Device Hub.
+        It starts again with the next input.
         """)
     }
 }

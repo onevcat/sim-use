@@ -37,7 +37,7 @@ Use it when the app is not development-signed, or when `ui` does not list the el
 - **Look after each input.** Take a new screenshot. A tap takes about 2 s.
 - **A refusal sends nothing.** With `--json`, `code` has the reason. `device_locked` and `device_not_wired` need a person: tell the user. `stale_orientation` (iPad): ask the user to turn it by 90 degrees and back. `point_off_screen`: you probably gave pixels. `unsupported_host`: this Mac cannot do it; do not retry.
 - **`outcome_unknown` is different:** the input was possibly sent. Take a screenshot before you send it again.
-- **Advisory `input_service_worn`:** the input service of the device will soon lose short taps, although the commands succeed. Run the restart command that the advisory shows, then continue. It interrupts other programs that use the service, such as Device Hub.
+- **Advisory `input_service_worn`:** the input service of the device will soon lose short taps, although the commands succeed. Do not restart the service on your own: that interrupts other programs that use it, such as Device Hub. Tell the user, show the command from the advisory, and run it only after they agree. Until then, look after each input as usual.
 
 Rules for this experimental surface:
 
