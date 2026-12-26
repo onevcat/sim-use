@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import ArgumentParser
+import DeviceInputProtocol
 import Foundation
 import SimUseCore
 import AndroidBackend
@@ -204,9 +205,9 @@ struct Tap: SimUseExecutableCommand {
         return execution
     }
 
-    /// Physical-iOS dispatch: routes the audit-channel-compatible subset
-    /// through `IOSDeviceCommand.Tap.performTap` (shared with
-    /// `sim-use ios-device tap`). Everything the channel cannot honour
+    /// Physical-iOS dispatch: a point goes to `IOSDeviceInput`, an element
+    /// to `IOSDeviceCommand.Tap.performTap` (shared with
+    /// `sim-use ios-device tap`). Everything the two channels cannot honour
     /// rejects up front via the decision table below — before any
     /// device I/O, so a wrong form fails in milliseconds, not after a
     /// multi-second tree read. `--pre-delay` / `--post-delay` are plain
@@ -221,6 +222,9 @@ struct Tap: SimUseExecutableCommand {
             expectation: expect.expectation
         ) {
             throw rejection
+        }
+        if let point = try TapCoordinateResolver.resolve(x: targeting.pointX, y: targeting.pointY, point: targeting.point) {
+            return try await Self.tapOnIOSDevice(point, hold: duration, timing: timing, udid: device.resolved)
         }
         let identifier: String?
         if let alias {
@@ -254,10 +258,23 @@ struct Tap: SimUseExecutableCommand {
         )
     }
 
-    /// The decision table for tap forms on physical iOS: `#<id>`
-    /// (positional or --id), --label / --label-contains, and
-    /// --element-type route; every other form promises coordinate,
-    /// cache, or resolver semantics the audit channel cannot provide.
+    static func tapOnIOSDevice(
+        _ point: CoordinatePair, hold: Double?, timing: TapTimingOptions, udid: String
+    ) async throws -> ExecutionResult {
+        if let preDelay = timing.preDelay, preDelay > 0 {
+            try await HostWait.pause(for: .seconds(preDelay))
+        }
+        let advisory = try await IOSDeviceInput.send(.tap(DevicePoint(x: point.x, y: point.y), hold: hold), udid: udid)
+        if let postDelay = timing.postDelay, postDelay > 0 {
+            try await HostWait.pause(for: .seconds(postDelay))
+        }
+        return ExecutionResult(x: point.x, y: point.y, kind: "physical", commandAdvisory: advisory)
+    }
+
+    /// The decision table for tap forms on physical iOS: a point with an
+    /// optional --duration, `#<id>` (positional or --id), --label /
+    /// --label-contains, and --element-type route; every other form promises
+    /// cache or resolver semantics the audit channel cannot provide.
     /// Static and pure so tests pin the whole table without a device.
     static func physicalFormRejection(
         alias: String?,
@@ -267,27 +284,22 @@ struct Tap: SimUseExecutableCommand {
         multiTouch: MultiTouchOptions,
         expectation: ActionExpectation? = nil
     ) -> TargetCapabilityError? {
-        let interact = "Interact through accessibility actions instead: `sim-use ui` reads the outline, then `sim-use tap '#<id>'` or `--label` activates an element."
-        if targeting.hasExplicitCoordinates {
-            return .physicalIOS(
-                verb: "tap -x/-y/--point",
-                reason: "the accessibility audit channel exposes no element geometry or coordinate input.",
-                alternative: interact
-            )
-        }
         if multiTouch.fingers > 1 || multiTouch.x2 != nil || multiTouch.y2 != nil {
             return .physicalIOS(
                 verb: "tap --fingers/--x2/--y2",
-                reason: "multi-touch is coordinate HID, which the accessibility audit channel does not carry.",
-                alternative: interact
+                reason: "a tap there has one finger.",
+                alternative: "Tap one point with `-x`/`-y`."
             )
         }
-        if duration != nil {
-            return .physicalIOS(
-                verb: "tap --duration",
-                reason: "the audit channel's only exposed action is Activate — there is no press-duration control.",
-                alternative: "Drop --duration; if the control needs a long press, that gesture is not available on physical iOS devices yet."
-            )
+        if let duration {
+            if !targeting.hasExplicitCoordinates {
+                return .physicalIOS(
+                    verb: "tap --duration with an element",
+                    reason: "the audit channel's only exposed action is Activate — there is no press-duration control.",
+                    alternative: "Give the point: `sim-use long-press -x <x> -y <y>`. Find it in a screenshot: point = pixel / scale."
+                )
+            }
+            if let rejection = Self.durationRejection(verb: "tap", duration) { return rejection }
         }
         if targeting.elementValue != nil {
             return .physicalIOS(
@@ -340,5 +352,14 @@ struct Tap: SimUseExecutableCommand {
         case .id, .none:
             return nil
         }
+    }
+
+    static func durationRejection(verb: String, _ duration: Double?) -> TargetCapabilityError? {
+        guard let duration, duration >= IOSDeviceInput.maximumDuration else { return nil }
+        return .physicalIOS(
+            verb: "\(verb) --duration \(duration)",
+            reason: "one input there must be shorter than \(Int(IOSDeviceInput.maximumDuration)) seconds.",
+            alternative: "Use a shorter --duration."
+        )
     }
 }

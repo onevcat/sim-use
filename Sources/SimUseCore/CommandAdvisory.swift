@@ -36,6 +36,9 @@ public struct CommandAdvisory: Codable, Equatable, Sendable {
         case screenshotTurned = "screenshot_turned"
         /// The app could not be read, so nothing confirms the coordinates.
         case screenshotAppUnknown = "screenshot_app_unknown"
+        /// Input went to a physical device with a version of iOS on which
+        /// its place was not measured.
+        case unverifiedOSVersion = "unverified_os_version"
     }
 
     public let kind: Kind

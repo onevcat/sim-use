@@ -1,3 +1,75 @@
+diff --git a/FBDeviceHID/DeviceHIDCommands.swift b/FBDeviceHID/DeviceHIDCommands.swift
+index 0c84bd90f..303ffaa02 100644
+--- a/FBDeviceHID/DeviceHIDCommands.swift
++++ b/FBDeviceHID/DeviceHIDCommands.swift
+@@ -14,6 +14,7 @@ internal import IDBConcurrency
+ public final class DeviceHIDCommands: Sendable {
+   private struct State {
+     weak var device: Device?
++    var udid: String?
+     var operationID: UUID?
+     var operation: DeviceHIDOperation?
+     var cancelled = false
+@@ -46,8 +47,17 @@ public final class DeviceHIDCommands: Sendable {
+   private let orientationTool: DeviceOrientationTool
+   private let prepareLive: @Sendable (String) async throws -> DeviceHIDLivePreparation
+ 
++  /// Input for a device by its UDID, without the discovery of a `Device`.
++  /// `review` sees the fresh metadata before each input. An error that it throws stops the input.
++  public convenience init(udid: String, review: @escaping DeviceHIDReview) {
++    self.init(
++      device: nil, udid: udid,
++      prepareTouch: { try await DeviceHIDPreparation.prepare(udid: $0, sequence: $1, review: review) },
++      prepareButton: { try await DeviceHIDPreparation.prepare(udid: $0, button: $1, duration: $2, review: review) })
++  }
++
+   init(
+-    device: Device,
++    device: Device?, udid: String? = nil,
+     checkRuntime: @escaping @Sendable () async throws -> Void = { try await DeviceHIDRuntime.checkAsync() },
+     checkKeyboardRuntime: @escaping @Sendable () async throws -> Void = { try await DeviceHIDRuntime.checkAsync(work: { try DeviceHIDRuntime.check(keyboard: true) }) },
+     makeTransport: @escaping @Sendable (UUID) -> DeviceHIDTransport = { DeviceHIDTransport(deviceIdentifier: $0) },
+@@ -62,8 +72,8 @@ public final class DeviceHIDCommands: Sendable {
+     orientationTool: DeviceOrientationTool = DeviceOrientationTool(),
+     prepareLive: @escaping @Sendable (String) async throws -> DeviceHIDLivePreparation = { try await DeviceHIDPreparation.prepareLive(udid: $0) }
+   ) {
+-    state = Atomic(wrappedValue: State(device: device))
+-    admissionKey = device.udid.lowercased()
++    state = Atomic(wrappedValue: State(device: device, udid: udid))
++    admissionKey = (udid ?? device?.udid ?? "").lowercased()
+     self.checkRuntime = checkRuntime
+     self.checkKeyboardRuntime = checkKeyboardRuntime
+     self.makeTransport = makeTransport
+@@ -228,23 +238,23 @@ public final class DeviceHIDCommands: Sendable {
+ 
+   private func admit() throws -> (UUID, String) {
+     let id = UUID()
+-    let device = try Self.admissions.sync { admissions -> Device in
++    let udid = try Self.admissions.sync { admissions -> String in
+       if let entry = admissions[admissionKey] {
+         throw entry.state.sync { $0.uncertain ? DeviceHIDError.uncertainState : DeviceHIDError.busy }
+       }
+-      let device = try state.sync { state -> Device in
++      let udid = try state.sync { state -> String in
+         guard !state.uncertain else { throw DeviceHIDError.uncertainState }
+         guard state.operationID == nil else { throw DeviceHIDError.busy }
+-        guard let device = state.device else { throw DeviceHIDError.deviceUnavailable }
++        guard let udid = state.udid ?? state.device?.udid else { throw DeviceHIDError.deviceUnavailable }
+         state.operationID = id
+         state.cancelled = false
+         state.orientationSetAdmitted = false
+-        return device
++        return udid
+       }
+       admissions[admissionKey] = Admission(id: id, state: state)
+-      return device
++      return udid
+     }
+-    return (id, device.udid)
++    return (id, udid)
+   }
+ 
+   private func retire(_ id: UUID) {
 diff --git a/FBDeviceHID/DeviceHIDDisplaySnapshot.swift b/FBDeviceHID/DeviceHIDDisplaySnapshot.swift
 index da4309f0d..11423abbe 100644
 --- a/FBDeviceHID/DeviceHIDDisplaySnapshot.swift
@@ -23,10 +95,40 @@ index da4309f0d..11423abbe 100644
        width / scale >= 1, height / scale >= 1, display.nativeSize == display.bounds.size
      else { throw DeviceHIDError.preparationFailed("Expected matching pixel bounds/native size and a positive point scale") }
 diff --git a/FBDeviceHID/DeviceHIDPreparation.swift b/FBDeviceHID/DeviceHIDPreparation.swift
-index a4b5b17ad..114036044 100644
+index a4b5b17ad..8c3183c8b 100644
 --- a/FBDeviceHID/DeviceHIDPreparation.swift
 +++ b/FBDeviceHID/DeviceHIDPreparation.swift
-@@ -205,6 +205,7 @@ enum DeviceHIDPreparation {
+@@ -17,21 +17,27 @@ struct DeviceHIDPreparedTap: Sendable {
+   let displaySnapshot: DeviceHIDDisplaySnapshot
+ }
+ 
++/// Receives the output of `devicectl device info details` and, for touches, `displays`.
++public typealias DeviceHIDReview = @Sendable (_ details: Data, _ displays: Data?) async throws -> Void
++
+ enum DeviceHIDPreparation {
+   static func prepare(
+     udid: String, sequence: DeviceHIDTouchSequence,
+     on launcher: any SubprocessLauncher = HostSubprocessLauncher(),
+     queryTimeout: TimeInterval = 10,
+-    temporaryRoot: URL = FileManager.default.temporaryDirectory
++    temporaryRoot: URL = FileManager.default.temporaryDirectory,
++    review: DeviceHIDReview? = nil
+   ) async throws -> DeviceHIDPreparedTouch {
+     let snapshot = try await snapshot(udid: udid, on: launcher, queryTimeout: queryTimeout, temporaryRoot: temporaryRoot)
++    try await review?(snapshot.details, snapshot.displays)
+     let prepared = try decodeTouch(details: snapshot.details, displays: snapshot.requiredDisplays(), udid: udid, sequence: sequence)
+     try Task.checkCancellation()
+     return prepared
+   }
+ 
+-  static func prepare(udid: String, button: DeviceHIDButton, duration: TimeInterval?, on launcher: any SubprocessLauncher = HostSubprocessLauncher(), queryTimeout: TimeInterval = 10, temporaryRoot: URL = FileManager.default.temporaryDirectory) async throws -> DeviceHIDPreparedButton {
++  static func prepare(udid: String, button: DeviceHIDButton, duration: TimeInterval?, on launcher: any SubprocessLauncher = HostSubprocessLauncher(), queryTimeout: TimeInterval = 10, temporaryRoot: URL = FileManager.default.temporaryDirectory, review: DeviceHIDReview? = nil) async throws -> DeviceHIDPreparedButton {
+     let snapshot = try await snapshot(udid: udid, on: launcher, queryTimeout: queryTimeout, temporaryRoot: temporaryRoot, includeDisplays: false)
++    try await review?(snapshot.details, snapshot.displays)
+     let prepared = try decodeButton(details: snapshot.details, udid: udid, button: button, duration: duration)
+     try Task.checkCancellation()
+     return prepared
+@@ -205,6 +211,7 @@ enum DeviceHIDPreparation {
      let height: Double
      let scale: Double
      let rotation: DeviceHIDDisplaySnapshot.Rotation
@@ -34,7 +136,7 @@ index a4b5b17ad..114036044 100644
  
      func normalize(_ point: CGPoint) throws -> CGPoint {
        let x = Double(point.x)
-@@ -214,6 +215,17 @@ enum DeviceHIDPreparation {
+@@ -214,6 +221,17 @@ enum DeviceHIDPreparation {
        guard x.isFinite, y.isFinite, x >= 0, y >= 0, x <= pointWidth, y <= pointHeight else {
          throw DeviceHIDError.preparationFailed("Touch coordinates must be inside the oriented display's point bounds")
        }
@@ -52,7 +154,7 @@ index a4b5b17ad..114036044 100644
        switch rotation {
        case .upright: return CGPoint(x: x * scale / width, y: y * scale / height)
        case .upsideDown: return CGPoint(x: 1 - x * scale / width, y: 1 - y * scale / height)
-@@ -247,7 +259,11 @@ enum DeviceHIDPreparation {
+@@ -247,7 +265,11 @@ enum DeviceHIDPreparation {
        orientation: displayOrientation(displays.result.orientation.currentDeviceOrientation),
        nonFlatOrientation: displayOrientation(displays.result.orientation.currentDeviceNonFlatOrientation))
      let primary = try snapshot.primaryDisplay()
@@ -65,7 +167,7 @@ index a4b5b17ad..114036044 100644
    }
  
    private static func displayOrientation(_ value: String) -> DeviceHIDDisplaySnapshot.Orientation {
-@@ -269,8 +285,8 @@ enum DeviceHIDPreparation {
+@@ -269,8 +291,8 @@ enum DeviceHIDPreparation {
      let identifier = details.result.identifier
      try details.info.validate(command: "details", udid: udid, identifier: identifier)
      let hardware = details.result.properties.hardware
