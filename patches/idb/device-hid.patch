@@ -104,7 +104,7 @@ index da4309f0d..11423abbe 100644
        width / scale >= 1, height / scale >= 1, display.nativeSize == display.bounds.size
      else { throw DeviceHIDError.preparationFailed("Expected matching pixel bounds/native size and a positive point scale") }
 diff --git a/FBDeviceHID/DeviceHIDOperation.swift b/FBDeviceHID/DeviceHIDOperation.swift
-index af33bdce7..e2df728d8 100644
+index af33bdce7..53a93753d 100644
 --- a/FBDeviceHID/DeviceHIDOperation.swift
 +++ b/FBDeviceHID/DeviceHIDOperation.swift
 @@ -962,7 +962,9 @@ final class DeviceHIDOperation: Sendable {
@@ -118,13 +118,17 @@ index af33bdce7..e2df728d8 100644
          case .end:
            state.endReturned = true
            state.endSucceeded = summary == nil
-@@ -987,7 +989,8 @@ final class DeviceHIDOperation: Sendable {
+@@ -987,7 +989,12 @@ final class DeviceHIDOperation: Sendable {
      if changes.0 { operationTimer.cancel() }
      if let (continuation, result) = reply { continuation.resume(with: result) }
      if hold > 0 {
 -      cleanupQueue.asyncAfter(deadline: .now() + hold) { [weak self] in self?.advance() }
 +      let wait = state.sync { $0.holdUntil.map { self.clock().duration(to: $0) / .seconds(1) } } ?? hold
-+      cleanupQueue.asyncAfter(deadline: .now() + max(0, wait)) { [weak self] in self?.advance() }
++      // The timers of a dispatch queue have a tolerance: 4.9 s became 5.2 s.
++      Task.detached { [weak self, cleanupQueue] in
++        try? await Task.sleep(for: .seconds(max(0, wait)), tolerance: .zero)
++        cleanupQueue.async { self?.advance() }
++      }
      }
      advance()
    }

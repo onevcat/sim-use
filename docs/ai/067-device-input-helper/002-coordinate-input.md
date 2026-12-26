@@ -52,7 +52,9 @@ read. A refusal sends nothing. Each has its own `code`:
   0.62 s. There is no signal for the end of this time, so the patch waits 0.4 s
   before the first event.
 - idb started each pause when the event before it was sent, so the delays added
-  up: a swipe of 0.6 s took 0.90 s. The patch counts from the planned time.
+  up: a swipe of 0.6 s took 0.90 s. The patch counts from the planned time. Its
+  timers also had the tolerance of a dispatch queue, which made 5.2 s of a press
+  of 4.9 s. The patch uses a timer without tolerance.
 - The patch raises the time limit of idb for one operation from 10 s to 12 s.
   With the wait of 0.4 s, an input of almost 5 s did not fit any more.
 - Only iOS 26 and 27 were measured. On other versions the command works and
