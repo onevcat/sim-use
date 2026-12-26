@@ -149,7 +149,10 @@ plan_for_file() {
             fi ;;
         Sources/iOSSimBackend/Batch/*)
             add_ios BatchTests; note "$file" "iOS: batch" ;;
-        Sources/iOSSimBackend/Normalizer/*)
+        # Shared with the physical device backend, not used by Android.
+        Sources/SimUseCore/IOSOutline/AccessibilityElement.swift)
+            IOS_FULL=true; note "$file" "iOS: full" ;;
+        Sources/SimUseCore/IOSOutline/*)
             add_ios SideBarOutlineTests $IOS_SMOKE; note "$file" "iOS: outline + smoke" ;;
         Sources/iOSSimBackend/A11y/PasteEditMenu.swift|Sources/iOSSimBackend/Sim/Paste*|Sources/iOSSimBackend/Sim/SimulatorPasteboard.swift)
             add_ios PasteTests BatchTests; note "$file" "iOS: paste" ;;
